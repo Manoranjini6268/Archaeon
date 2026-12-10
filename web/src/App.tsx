@@ -1,0 +1,172 @@
+import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "./api";
+import { useApp, VIEWS } from "./state";
+import { Dashboard } from "./views/Dashboard";
+import { Atlas } from "./views/Atlas";
+import { SymbolExplorer } from "./views/SymbolExplorer";
+import { Compare } from "./views/Compare";
+import { EvidenceDesk } from "./views/EvidenceDesk";
+import { Settings } from "./views/Settings";
+import { RevisionPicker } from "./components/RevisionPicker";
+
+type Theme = "system" | "light" | "dark";
+
+function useTheme(): [Theme, (t: Theme) => void] {
+  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("archaeon.theme") as Theme) || "system");
+  useEffect(() => {
+    localStorage.setItem("archaeon.theme", theme);
+    const root = document.documentElement;
+    root.style.colorScheme = theme === "system" ? "light dark" : theme;
+    root.dataset.theme = theme;
+  }, [theme]);
+  return [theme, setTheme];
+}
+
+function isTyping(e: KeyboardEvent): boolean {
+  const t = e.target as HTMLElement | null;
+  if (!t) return false;
+  return t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) || !!t.closest(".cm-editor");
+}
+
+export function App() {
+  const app = useApp();
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem("archaeon.sidebar") === "collapsed");
+  const [help, setHelp] = useState(false);
+  const [theme, setTheme] = useTheme();
+  const repos = useQuery({ queryKey: ["repositories"], queryFn: api.repositories });
+
+  useEffect(() => {
+    localStorage.setItem("archaeon.sidebar", collapsed ? "collapsed" : "open");
+  }, [collapsed]);
+
+  // Select the first repository when none is chosen.
+  useEffect(() => {
+    if (app.repo === null && repos.data && repos.data.length > 0) app.navigate({ repo: repos.data[0].id });
+  }, [app, repos.data]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "Escape") setHelp(false);
+      if (isTyping(e)) return;
+      const view = VIEWS.find((v) => v.key === e.key);
+      if (view) {
+        app.navigate({ view: view.id });
+        e.preventDefault();
+      } else if (e.key === "[") setCollapsed((c) => !c);
+      else if (e.key === "?") setHelp((h) => !h);
+      else if (e.key === "/") {
+        const el = document.querySelector<HTMLInputElement>("[data-search]");
+        if (el) {
+          el.focus();
+          e.preventDefault();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [app]);
+
+  const views = {
+    dashboard: <Dashboard />,
+    atlas: <Atlas />,
+    symbols: <SymbolExplorer />,
+    compare: <Compare />,
+    evidence: <EvidenceDesk />,
+    settings: <Settings />,
+  };
+
+  return (
+    <div className="shell">
+      <header className="topbar">
+        <button className="link" aria-label="Toggle sidebar" title="Toggle sidebar ( [ )" onClick={() => setCollapsed((c) => !c)}>
+          ☰
+        </button>
+        <span className="brand">
+          Archaeon<small>software archaeology workbench</small>
+        </span>
+        <select
+          aria-label="Repository"
+          value={app.repo ?? ""}
+          onChange={(e) => app.navigate({ repo: e.target.value ? Number(e.target.value) : null, rev: null, symbol: null })}
+        >
+          {!repos.data?.length && <option value="">No repositories</option>}
+          {repos.data?.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.name}
+            </option>
+          ))}
+        </select>
+        {app.repo !== null && <RevisionPicker repo={app.repo} value={app.rev} onChange={(rev) => app.navigate({ rev })} />}
+        <span className="spacer" />
+        <select aria-label="Theme" value={theme} onChange={(e) => setTheme(e.target.value as Theme)}>
+          <option value="system">System theme</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+        <button onClick={() => setHelp((h) => !h)} title="Keyboard shortcuts (?)">
+          ?
+        </button>
+      </header>
+      <aside className={`sidebar${collapsed ? " collapsed" : ""}`}>
+        <nav aria-label="Views">
+          {VIEWS.map((v) => (
+            <button
+              key={v.id}
+              className={app.view === v.id ? "active" : ""}
+              aria-current={app.view === v.id ? "page" : undefined}
+              title={`${v.label} (${v.key})`}
+              onClick={() => app.navigate({ view: v.id })}
+            >
+              {collapsed ? <span>{v.label[0]}</span> : <span>{v.label}</span>}
+              {!collapsed && <kbd>{v.key}</kbd>}
+            </button>
+          ))}
+        </nav>
+      </aside>
+      <main className="main">{views[app.view]}</main>
+      {help && (
+        <div className="panel kbd-help" role="dialog" aria-label="Keyboard shortcuts">
+          <h2>Keyboard shortcuts</h2>
+          <table>
+            <tbody>
+              {VIEWS.map((v) => (
+                <tr key={v.id}>
+                  <td>
+                    <kbd>{v.key}</kbd>
+                  </td>
+                  <td>{v.label}</td>
+                </tr>
+              ))}
+              <tr>
+                <td>
+                  <kbd>/</kbd>
+                </td>
+                <td>Focus search in the current view</td>
+              </tr>
+              <tr>
+                <td>
+                  <kbd>j</kbd> / <kbd>k</kbd>
+                </td>
+                <td>Move through commit and symbol lists</td>
+              </tr>
+              <tr>
+                <td>
+                  <kbd>[</kbd>
+                </td>
+                <td>Collapse or expand the sidebar</td>
+              </tr>
+              <tr>
+                <td>
+                  <kbd>Esc</kbd>
+                </td>
+                <td>Close this panel</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
