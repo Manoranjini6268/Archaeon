@@ -1,0 +1,375 @@
+"""FastAPI application: the local workbench backend.
+
+Binds to localhost by default and rejects requests whose Host header is not a local
+name, which blocks DNS-rebinding attempts from web pages. No CORS is enabled: the
+workbench is served from the same origin.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from importlib import resources
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from pydantic import BaseModel, Field
+
+from archaeon import __version__
+from archaeon.gitio import GitError, GitRepository, NotARepositoryError
+from archaeon.indexing.ingest import IndexOptions, register_repository
+from archaeon.jobs import JobManager
+from archaeon.paths import DEFAULT_IGNORES
+from archaeon.services import compare as compare_svc
+from archaeon.services import evidence, export, graph, history, pulls, search
+from archaeon.services.common import BadRequest, NotFound, get_repo
+from archaeon.storage.db import Database, transaction, utcnow
+
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1", "testserver"}
+MAX_COMMITS_CAP = 20_000
+
+
+class ImportRequest(BaseModel):
+    path: str
+    index: bool = False
+    max_commits: int | None = Field(500, ge=1, le=MAX_COMMITS_CAP)
+
+
+class IndexRequest(BaseModel):
+    max_commits: int | None = Field(500, ge=1, le=MAX_COMMITS_CAP)
+    revisions: list[str] = ["HEAD"]
+    first_parent: bool = False
+    languages: list[Literal["python", "typescript", "tsx"]] = ["python", "typescript", "tsx"]
+    ignore_patterns: list[str] | None = None
+    rebuild: bool = False
+
+
+class SettingsRequest(BaseModel):
+    max_commits: int | None = Field(None, ge=1, le=MAX_COMMITS_CAP)
+    first_parent: bool | None = None
+    languages: list[Literal["python", "typescript", "tsx"]] | None = None
+    ignore_patterns: list[str] | None = None
+    storage_cap_mb: int | None = Field(None, ge=10)
+    enable_pr_metadata: bool | None = None
+
+
+class CompareRequest(BaseModel):
+    repository_id: int
+    base: str
+    head: str
+    path: str | None = None
+
+
+class SearchRequest(BaseModel):
+    repository_id: int
+    query: str = Field(min_length=1, max_length=500)
+    revision: str | None = None
+    kinds: list[Literal["symbol", "commit", "hunk"]] = ["symbol", "commit", "hunk"]
+    limit: int = Field(20, ge=1, le=100)
+    rerank: bool | None = None
+
+
+class ModelOptions(BaseModel):
+    enabled: bool = False
+    provider: Literal["ollama", "anthropic"] = "ollama"
+    model: str | None = None
+    allow_remote: bool = False
+    max_output_tokens: int = Field(4000, ge=256, le=16000)
+    url: str | None = None
+
+
+class QuestionRequest(BaseModel):
+    repository_id: int
+    question: str = Field(min_length=1, max_length=2000)
+    revision: str | None = None
+    version_id: int | None = None
+    model: ModelOptions = ModelOptions()
+    use_pr_metadata: bool = False
+
+
+class ExportRequest(BaseModel):
+    repository_id: int
+    kind: Literal["question", "symbol", "compare"] = "question"
+    format: Literal["json", "markdown"] = "json"
+    question: str | None = None
+    revision: str | None = None
+    version_id: int | None = None
+    base: str | None = None
+    head: str | None = None
+    path: str | None = None
+    model: ModelOptions = ModelOptions()
+
+
+def _conn(request: Request) -> sqlite3.Connection:
+    return request.app.state.db.conn()
+
+
+Conn = Annotated[sqlite3.Connection, Depends(_conn)]
+
+
+def _hostname(header: str) -> str:
+    """Host header without the port ("[::1]:8765" -> "[::1]")."""
+    if header.startswith("["):
+        return header.split("]", 1)[0] + "]"
+    return header.rsplit(":", 1)[0] if header.count(":") == 1 else header
+
+
+def _web_dist() -> Path | None:
+    override = os.environ.get("ARCHAEON_WEB_DIST")
+    if override:
+        p = Path(override)
+        return p if (p / "index.html").exists() else None
+    try:
+        p = Path(str(resources.files("archaeon") / "web_dist"))
+    except (ModuleNotFoundError, TypeError):
+        return None
+    return p if (p / "index.html").exists() else None
+
+
+def _allowed_roots() -> list[Path] | None:
+    raw = os.environ.get("ARCHAEON_ALLOWED_ROOTS")
+    if not raw:
+        return None
+    return [Path(p).resolve() for p in raw.split(os.pathsep) if p]
+
+
+def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
+    db = Database(db_path)
+    jobs = JobManager(db)
+    app = FastAPI(
+        title="Archaeon", version=__version__, docs_url="/api/docs", openapi_url="/api/openapi.json"
+    )
+    app.state.db = db
+    app.state.jobs = jobs
+
+    @app.middleware("http")
+    async def local_only(request: Request, call_next):
+        host = _hostname(request.headers.get("host") or "")
+        extra = {
+            h.strip() for h in os.environ.get("ARCHAEON_ALLOWED_HOSTS", "").split(",") if h.strip()
+        }
+        if host not in LOCAL_HOSTS | extra:
+            return JSONResponse({"detail": "host not allowed"}, status_code=403)
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        return response
+
+    @app.exception_handler(NotFound)
+    async def not_found(_: Request, exc: NotFound):
+        return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    @app.exception_handler(BadRequest)
+    async def bad_request(_: Request, exc: BadRequest):
+        return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    @app.exception_handler(GitError)
+    async def git_error(_: Request, exc: GitError):
+        return JSONResponse({"detail": str(exc)}, status_code=422)
+
+    @app.get("/api/health")
+    def health():
+        return {"status": "ok", "version": __version__}
+
+    @app.get("/api/repositories")
+    def repositories(c: Conn):
+        return history.list_repositories(c)
+
+    @app.post("/api/repositories/import")
+    def import_repository(req: ImportRequest, c: Conn):
+        path = Path(req.path).expanduser()
+        roots = _allowed_roots()
+        resolved = path.resolve()
+        if roots is not None and not any(resolved.is_relative_to(r) for r in roots):
+            raise HTTPException(403, "path is outside ARCHAEON_ALLOWED_ROOTS")
+        try:
+            repo = GitRepository(resolved)
+        except NotARepositoryError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        rid = register_repository(c, repo)
+        job_id = None
+        if req.index:
+            job_id = jobs.submit(rid, IndexOptions(max_commits=req.max_commits))
+        return {"repository": get_repo(c, rid).to_dict(), "job_id": job_id}
+
+    @app.get("/api/repositories/{rid}")
+    def repository(rid: int, c: Conn):
+        return history.overview(c, rid)
+
+    @app.delete("/api/repositories/{rid}")
+    def delete_repository(rid: int, c: Conn):
+        get_repo(c, rid)
+        from archaeon.indexing.ingest import clear_repository_index
+
+        clear_repository_index(c, rid)
+        with transaction(c):
+            for table in ("refs", "pull_requests", "index_jobs"):
+                c.execute(f"DELETE FROM {table} WHERE repository_id = ?", (rid,))
+            c.execute("DELETE FROM repositories WHERE id = ?", (rid,))
+        return {"deleted": rid}
+
+    @app.patch("/api/repositories/{rid}/settings")
+    def update_settings(rid: int, req: SettingsRequest, c: Conn):
+        repo = get_repo(c, rid)
+        settings = repo.settings | {k: v for k, v in req.model_dump().items() if v is not None}
+        with transaction(c):
+            c.execute(
+                "UPDATE repositories SET settings = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(settings), utcnow(), rid),
+            )
+        return get_repo(c, rid).to_dict()
+
+    @app.post("/api/repositories/{rid}/index")
+    def index(rid: int, c: Conn, req: Annotated[IndexRequest | None, Body()] = None):
+        repo = get_repo(c, rid)
+        s = repo.settings
+        req = req or IndexRequest(
+            max_commits=s.get("max_commits", 500),
+            first_parent=s.get("first_parent", False),
+            languages=s.get("languages", ["python", "typescript", "tsx"]),
+            ignore_patterns=s.get("ignore_patterns"),
+        )
+        options = IndexOptions(
+            max_commits=req.max_commits,
+            revisions=req.revisions,
+            first_parent=req.first_parent,
+            languages=tuple(req.languages),
+            ignore_patterns=tuple(DEFAULT_IGNORES) + tuple(req.ignore_patterns or ()),
+            rebuild=req.rebuild,
+        )
+        cap = s.get("storage_cap_mb")
+        if cap and db.path.exists() and db.path.stat().st_size > cap * 1024 * 1024:
+            raise HTTPException(507, f"index database exceeds the configured {cap} MB storage cap")
+        return {"job_id": jobs.submit(rid, options)}
+
+    @app.get("/api/jobs/{job_id}")
+    def job(job_id: int):
+        info = jobs.get(job_id)
+        if info is None:
+            raise HTTPException(404, "job not found")
+        return info
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel_job(job_id: int):
+        return {"cancelled": jobs.cancel(job_id)}
+
+    @app.get("/api/commits")
+    def commits(
+        c: Conn,
+        repository_id: int,
+        limit: int = Query(200, ge=1, le=2000),
+        offset: int = Query(0, ge=0),
+        path: str | None = None,
+        revision: str | None = None,
+    ):
+        return history.list_commits(c, repository_id, limit, offset, path, revision)
+
+    @app.get("/api/commits/{rev}")
+    def commit(rev: str, c: Conn, repository_id: int):
+        return history.commit_detail(c, repository_id, rev)
+
+    @app.get("/api/hotspots")
+    def hotspots(
+        c: Conn, repository_id: int, path: str | None = None, limit: int = Query(30, le=200)
+    ):
+        return history.hotspots(c, repository_id, limit, path)
+
+    @app.get("/api/tree")
+    def tree(c: Conn, repository_id: int, revision: str | None = None):
+        return history.tree(c, repository_id, revision)
+
+    @app.get("/api/file")
+    def file(c: Conn, repository_id: int, path: str, revision: str | None = None):
+        return history.file_at(c, repository_id, revision, path)
+
+    @app.get("/api/symbols")
+    def symbols(
+        c: Conn,
+        repository_id: int,
+        revision: str | None = None,
+        q: str | None = None,
+        path: str | None = None,
+        kind: str | None = None,
+        limit: int = Query(500, ge=1, le=5000),
+    ):
+        return history.list_symbols(c, repository_id, revision, q, path, kind, limit)
+
+    @app.get("/api/symbols/{version_id}")
+    def symbol(version_id: int, c: Conn, repository_id: int):
+        return history.symbol_detail(c, repository_id, version_id)
+
+    @app.get("/api/symbols/{version_id}/lineage")
+    def symbol_lineage(
+        version_id: int, c: Conn, repository_id: int, include_identical: bool = False
+    ):
+        return history.lineage(c, repository_id, version_id, include_identical)
+
+    @app.get("/api/graph")
+    def dependency_graph(
+        c: Conn,
+        repository_id: int,
+        revision: str | None = None,
+        root: str | None = None,
+        depth: int = Query(1, ge=0, le=4),
+        include_unresolved: bool = True,
+        max_nodes: int = Query(150, ge=10, le=500),
+    ):
+        return graph.neighborhood(
+            c, repository_id, revision, root, depth, include_unresolved, max_nodes
+        )
+
+    @app.post("/api/compare")
+    def compare(req: CompareRequest, c: Conn):
+        return compare_svc.compare(c, req.repository_id, req.base, req.head, req.path)
+
+    @app.post("/api/search")
+    def run_search(req: SearchRequest, c: Conn):
+        return search.search(
+            c, req.repository_id, req.query, req.revision, tuple(req.kinds), req.limit, req.rerank
+        )
+
+    @app.post("/api/questions")
+    def questions(req: QuestionRequest, c: Conn):
+        repo = get_repo(c, req.repository_id)
+        use_pr = req.use_pr_metadata or bool(repo.settings.get("enable_pr_metadata"))
+        return evidence.answer_question(
+            c,
+            req.repository_id,
+            req.question,
+            req.revision,
+            req.version_id,
+            model=req.model.model_dump(),
+            pr_lookup=pulls.lookup_fn(c, repo, use_pr),
+        )
+
+    @app.post("/api/export")
+    def export_dossier(req: ExportRequest, c: Conn):
+        if req.kind == "question" and not req.question:
+            raise HTTPException(400, "question is required")
+        if req.kind == "symbol" and req.version_id is None:
+            raise HTTPException(400, "version_id is required")
+        if req.kind == "compare" and not (req.base and req.head):
+            raise HTTPException(400, "base and head are required")
+        payload = req.model_dump()
+        payload["model"] = req.model.model_dump()
+        dossier = export.build_dossier(c, req.repository_id, payload)
+        if req.format == "markdown":
+            return PlainTextResponse(export.to_markdown(dossier), media_type="text/markdown")
+        return Response(export.to_json(dossier), media_type="application/json")
+
+    dist = _web_dist()
+    if dist is not None:
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def spa(full_path: str):
+            if full_path.startswith("api/"):
+                raise HTTPException(404)
+            candidate = (dist / full_path).resolve()
+            if full_path and candidate.is_file() and candidate.is_relative_to(dist.resolve()):
+                return FileResponse(candidate)
+            return FileResponse(dist / "index.html")
+
+    return app

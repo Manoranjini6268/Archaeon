@@ -1,0 +1,340 @@
+"""Command-line interface: ``archaeon index|repos|commits|history|search|ask|compare|export|serve``."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from archaeon import __version__
+from archaeon.gitio import GitError, NotARepositoryError
+from archaeon.indexing.ingest import IndexCancelled, IndexOptions, index_repository
+from archaeon.services import compare as compare_svc
+from archaeon.services import evidence, export, history, search
+from archaeon.services.common import BadRequest, NotFound
+from archaeon.storage import connect, default_db_path
+
+app = typer.Typer(
+    name="archaeon",
+    help="Revision-aware software archaeology over local Git repositories.",
+    no_args_is_help=True,
+    add_completion=False,
+)
+
+DbOpt = Annotated[
+    Path | None,
+    typer.Option(
+        "--db", help="Index database path (default ~/.archaeon/archaeon.sqlite3 or $ARCHAEON_DB)."
+    ),
+]
+RepoOpt = Annotated[
+    Path, typer.Option("--repo", "-r", help="Repository path (default: current directory).")
+]
+JsonOpt = Annotated[bool, typer.Option("--json", help="Print JSON instead of text.")]
+
+
+def _out(data: object, as_json: bool, text: str) -> None:
+    if as_json:
+        typer.echo(json.dumps(data, indent=2, default=str))
+    else:
+        typer.echo(text)
+
+
+def _repo_id(conn, repo: Path) -> int:
+    path = str(repo.resolve())
+    row = conn.execute("SELECT id FROM repositories WHERE path = ?", (path,)).fetchone()
+    if row is None:
+        # Accept a path inside the repository.
+        for rid, rpath in conn.execute("SELECT id, path FROM repositories"):
+            if path.startswith(rpath):
+                return rid
+        raise typer.BadParameter(f"{path} is not indexed; run `archaeon index {repo}` first")
+    return int(row[0])
+
+
+def _fail(exc: Exception) -> None:
+    typer.secho(f"error: {exc}", fg=typer.colors.RED, err=True)
+    raise typer.Exit(code=1)
+
+
+@app.callback()
+def main(
+    version: Annotated[bool, typer.Option("--version", help="Show the version.")] = False,
+) -> None:
+    if version:
+        typer.echo(__version__)
+        raise typer.Exit()
+
+
+@app.command()
+def index(
+    path: Annotated[Path, typer.Argument(help="Repository to index.")] = Path("."),
+    max_commits: Annotated[int, typer.Option(help="Newest N commits to index (0 = all).")] = 500,
+    rev: Annotated[
+        list[str] | None, typer.Option("--rev", help="Revisions to index from (default HEAD).")
+    ] = None,
+    first_parent: Annotated[bool, typer.Option(help="Follow only first parents.")] = False,
+    rebuild: Annotated[
+        bool, typer.Option(help="Drop and rebuild this repository's index.")
+    ] = False,
+    db: DbOpt = None,
+) -> None:
+    """Index a repository's history (incremental and resumable)."""
+    conn = connect(db or default_db_path())
+    options = IndexOptions(
+        max_commits=max_commits or None,
+        revisions=rev or ["HEAD"],
+        first_parent=first_parent,
+        rebuild=rebuild,
+    )
+
+    def progress(done: int, total: int, msg: str) -> None:
+        typer.echo(f"\r[{done}/{total}] {msg}", nl=False, err=True)
+
+    try:
+        stats = index_repository(conn, path, options, progress)
+    except (NotARepositoryError, GitError) as exc:
+        _fail(exc)
+    except IndexCancelled as exc:
+        _fail(exc)
+    except KeyboardInterrupt:
+        typer.echo(
+            "\ninterrupted; completed batches are kept and indexing resumes next run", err=True
+        )
+        raise typer.Exit(130) from None
+    typer.echo("", err=True)
+    typer.echo(
+        f"repository {stats.repository_id}: {stats.commits_indexed} commits indexed, "
+        f"{stats.commits_skipped} already indexed, {stats.blobs_parsed} blobs parsed, "
+        f"{stats.symbol_versions} symbol versions, {stats.lineage_edges} lineage edges"
+        + (" (rebuilt)" if stats.rebuilt else "")
+    )
+
+
+@app.command()
+def repos(db: DbOpt = None, as_json: JsonOpt = False) -> None:
+    """List indexed repositories."""
+    data = history.list_repositories(connect(db or default_db_path()))
+    text = "\n".join(
+        f"{r['id']:>3}  {r['name']:<24} {r['commit_count']:>6} commits  {r['path']}" for r in data
+    )
+    _out(data, as_json, text or "no repositories indexed")
+
+
+@app.command()
+def commits(
+    repo: RepoOpt = Path("."),
+    limit: int = 20,
+    path: Annotated[str | None, typer.Option(help="Only commits touching this path.")] = None,
+    db: DbOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Show indexed commits, newest first (DAG order)."""
+    conn = connect(db or default_db_path())
+    data = history.list_commits(conn, _repo_id(conn, repo), limit=limit, path=path)
+    text = "\n".join(
+        f"{c['sha'][:12]}  {c['authored_at'][:10]}  {c['subject'][:72]}"
+        + ("  [boundary]" if c["is_boundary"] else "")
+        for c in data["commits"]
+    )
+    _out(data, as_json, text)
+
+
+@app.command("history")
+def symbol_history(
+    symbol: Annotated[str, typer.Argument(help="Qualified, local or bare symbol name.")],
+    rev: Annotated[str | None, typer.Option("--rev", help="Revision (default HEAD).")] = None,
+    repo: RepoOpt = Path("."),
+    db: DbOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Show a symbol's lineage across revisions."""
+    conn = connect(db or default_db_path())
+    try:
+        rid = _repo_id(conn, repo)
+        matches = history.find_symbol(conn, rid, rev, symbol)
+        if not matches:
+            raise NotFound(f"no symbol named {symbol!r} at {rev or 'HEAD'}")
+        if len(matches) > 1:
+            names = ", ".join(m["qualified_name"] for m in matches[:10])
+            raise BadRequest(f"{symbol!r} is ambiguous: {names}")
+        lin = history.lineage(conn, rid, matches[0]["version_id"])
+    except (NotFound, BadRequest) as exc:
+        _fail(exc)
+    lines = [f"{matches[0]['qualified_name']}  {matches[0]['signature']}", ""]
+    for n in lin["introduced_in"]:
+        c = n["first_commit_info"]
+        lines.append(
+            f"introduced  {c['sha'][:12]}  {c['authored_at'][:10]}  {c['subject']}  ({n['path']})"
+        )
+    for e in lin["edges"]:
+        c = e["commit"]
+        flag = " ambiguous" if e["ambiguous"] else ""
+        lines.append(
+            f"{e['kind']:<11} {c['sha'][:12]}  {c['authored_at'][:10]}  {c['subject'][:60]}"
+            f"  [{e['confidence']} {e['score']:.2f}{flag}]"
+        )
+    if lin["truncated"]:
+        lines.append("... history continues before the indexed range (boundary commit)")
+    _out(lin, as_json, "\n".join(lines))
+
+
+@app.command("search")
+def search_cmd(
+    query: str,
+    rev: Annotated[str | None, typer.Option("--rev")] = None,
+    limit: int = 10,
+    repo: RepoOpt = Path("."),
+    db: DbOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Full-text search over symbols, commit messages and diff hunks."""
+    conn = connect(db or default_db_path())
+    try:
+        data = search.search(conn, _repo_id(conn, repo), query, rev, limit=limit)
+    except (NotFound, BadRequest) as exc:
+        _fail(exc)
+    text = "\n".join(
+        f"{r['score']:.2f} {r['kind']:<6} {r['commit_sha'][:12]}  {r['title'][:90]}"
+        for r in data["results"]
+    )
+    _out(data, as_json, text or "no results")
+
+
+@app.command()
+def ask(
+    question: str,
+    rev: Annotated[str | None, typer.Option("--rev")] = None,
+    symbol: Annotated[str | None, typer.Option(help="Subject symbol name.")] = None,
+    model: Annotated[
+        str | None, typer.Option(help="Synthesize with 'ollama' or 'anthropic'.")
+    ] = None,
+    allow_remote: Annotated[
+        bool, typer.Option(help="Approve sending evidence to a remote model provider.")
+    ] = False,
+    repo: RepoOpt = Path("."),
+    db: DbOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Ask an evidence-backed question about the history."""
+    conn = connect(db or default_db_path())
+    try:
+        rid = _repo_id(conn, repo)
+        version_id = None
+        if symbol:
+            matches = history.find_symbol(conn, rid, rev, symbol)
+            if len(matches) != 1:
+                raise BadRequest(f"symbol {symbol!r} matched {len(matches)} definitions")
+            version_id = matches[0]["version_id"]
+        options = {
+            "enabled": bool(model),
+            "provider": model or "ollama",
+            "allow_remote": allow_remote,
+        }
+        data = evidence.answer_question(conn, rid, question, rev, version_id, model=options)
+    except (NotFound, BadRequest) as exc:
+        _fail(exc)
+    lines = [data["answer"], ""]
+    for u in data["uncertainty"]:
+        lines.append(f"! {u}")
+    lines.append("")
+    for e in data["evidence"]:
+        where = f" {e['path']}:{e['span']['start_line']}" if e.get("span") else ""
+        lines.append(
+            f"[{e['label']}] {e['kind']:<6} {e['commit_sha'][:12]}{where}  {e['permalink'] or ''}"
+        )
+    _out(data, as_json, "\n".join(lines))
+
+
+@app.command()
+def compare(
+    base: str,
+    head: str,
+    path: Annotated[str | None, typer.Option(help="Limit to a path prefix.")] = None,
+    repo: RepoOpt = Path("."),
+    db: DbOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Compare symbols and dependency edges between two revisions."""
+    conn = connect(db or default_db_path())
+    try:
+        data = compare_svc.compare(conn, _repo_id(conn, repo), base, head, path)
+    except (NotFound, BadRequest) as exc:
+        _fail(exc)
+    lines = [f"{k}: {v}" for k, v in data["summary"].items()]
+    for c in data["changed"]:
+        lines.append(
+            f"  {c['status']:<15} {c['base']['qualified_name']} -> {c['head']['qualified_name']}"
+        )
+    for a in data["added"]:
+        lines.append(f"  {'added':<15} {a['qualified_name']}")
+    for r in data["removed"]:
+        lines.append(f"  {'removed':<15} {r['qualified_name']}")
+    _out(data, as_json, "\n".join(lines))
+
+
+@app.command("export")
+def export_cmd(
+    query: Annotated[str | None, typer.Argument(help="Question to answer and export.")] = None,
+    symbol: Annotated[
+        str | None, typer.Option(help="Export a symbol lineage dossier instead.")
+    ] = None,
+    base: Annotated[str | None, typer.Option(help="Export a comparison: base revision.")] = None,
+    head: Annotated[str | None, typer.Option(help="Export a comparison: head revision.")] = None,
+    rev: Annotated[str | None, typer.Option("--rev")] = None,
+    fmt: Annotated[str, typer.Option("--format", help="markdown or json")] = "markdown",
+    out: Annotated[Path | None, typer.Option("--out", "-o")] = None,
+    repo: RepoOpt = Path("."),
+    db: DbOpt = None,
+) -> None:
+    """Export a portable dossier (Markdown or JSON) with pinned evidence."""
+    conn = connect(db or default_db_path())
+    try:
+        rid = _repo_id(conn, repo)
+        if symbol:
+            matches = history.find_symbol(conn, rid, rev, symbol)
+            if len(matches) != 1:
+                raise BadRequest(f"symbol {symbol!r} matched {len(matches)} definitions")
+            request = {"kind": "symbol", "version_id": matches[0]["version_id"]}
+        elif base and head:
+            request = {"kind": "compare", "base": base, "head": head}
+        elif query:
+            request = {"kind": "question", "question": query, "revision": rev}
+        else:
+            raise BadRequest("give a question, --symbol, or --base and --head")
+        dossier = export.build_dossier(conn, rid, request)
+    except (NotFound, BadRequest) as exc:
+        _fail(exc)
+    text = export.to_json(dossier) if fmt == "json" else export.to_markdown(dossier)
+    if out:
+        out.write_text(text, encoding="utf-8")
+        typer.echo(f"wrote {out}", err=True)
+    else:
+        sys.stdout.write(text)
+
+
+@app.command()
+def serve(
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    db: DbOpt = None,
+) -> None:
+    """Run the local workbench API (and UI, when built)."""
+    import uvicorn
+
+    from archaeon.api import create_app
+
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        typer.secho(
+            "warning: binding to a non-loopback address exposes indexed source code",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+    uvicorn.run(create_app(db), host=host, port=port, log_level="info")
+
+
+if __name__ == "__main__":
+    app()
