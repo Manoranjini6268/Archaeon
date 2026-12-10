@@ -110,8 +110,15 @@ ambiguous clones), indexes it and reports:
 | Documented vs undocumented accuracy | 1.00 | — |
 
 `uv run archaeon eval --bench` adds a scaled repository (500 commits, ~50k LOC) and
-reports indexing time, peak memory and search latency. CI runs the evaluation and
-uploads the report.
+reports indexing time, peak memory and search latency. On a Windows 11 laptop:
+
+| Benchmark (500 commits, 56k LOC at HEAD) | Result | Target |
+|---|---|---|
+| Initial index | 184 s | ≤ 300 s |
+| Peak RSS | 119 MB | ≤ 2 GB |
+| Search p95 | 0.19 s | < 1 s |
+
+CI runs the evaluation and uploads the report.
 
 ## Limitations
 
