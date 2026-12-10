@@ -1,0 +1,223 @@
+"""TypeScript / TSX symbol, import and reference extraction with Tree-sitter."""
+
+from __future__ import annotations
+
+import tree_sitter_typescript
+from tree_sitter import Language, Node, Parser
+
+from archaeon.parsing.base import (
+    ImportDef,
+    ParseResult,
+    RefDef,
+    SymbolDef,
+    count_errors,
+    leaf_tokens,
+    sha1,
+    shape_hash,
+    squash,
+    text,
+)
+
+_TS = Language(tree_sitter_typescript.language_typescript())
+_TSX = Language(tree_sitter_typescript.language_tsx())
+_COMMENTS = frozenset({"comment"})
+
+_FUNCTION_DECLS = {"function_declaration", "generator_function_declaration"}
+_CLASS_DECLS = {"class_declaration", "abstract_class_declaration"}
+_TYPE_DECLS = {"interface_declaration": "interface", "type_alias_declaration": "type"}
+_FUNCTION_VALUES = {"arrow_function", "function_expression", "function"}
+
+
+def _dotted(node: Node | None, source: bytes) -> str | None:
+    if node is None:
+        return None
+    if node.type in ("identifier", "this", "type_identifier", "property_identifier"):
+        return text(node, source)
+    if node.type == "member_expression":
+        obj = _dotted(node.child_by_field_name("object"), source)
+        prop = node.child_by_field_name("property")
+        if obj is None or prop is None:
+            return None
+        return f"{obj}.{text(prop, source)}"
+    return None
+
+
+def _string_value(node: Node | None, source: bytes) -> str:
+    if node is None:
+        return ""
+    return "".join(text(c, source) for c in node.named_children if c.type == "string_fragment")
+
+
+class TypeScriptExtractor:
+    def __init__(self, source: bytes, tsx: bool):
+        self.source = source
+        self.tsx = tsx
+        self.result = ParseResult()
+
+    def run(self) -> ParseResult:
+        tree = Parser(_TSX if self.tsx else _TS).parse(self.source)
+        root = tree.root_node
+        self.result.error_count = count_errors(root)
+        self._visit(root, scope=None, class_scope=None, in_function=False)
+        return self.result
+
+    def _visit(self, node: Node, scope: str | None, class_scope: str | None, in_function: bool):
+        stack: list[tuple[Node, Node, str | None, str | None, bool]] = [
+            (c, c, scope, class_scope, in_function) for c in reversed(node.children)
+        ]
+        while stack:
+            current, outer, cur_scope, cur_class, cur_fn = stack.pop()
+            ctype = current.type
+            if ctype == "export_statement":
+                decl = current.child_by_field_name("declaration")
+                for child in current.children:
+                    if child.type == "decorator":
+                        self._decorator(child, cur_scope)
+                if decl is not None:
+                    stack.append((decl, current, cur_scope, cur_class, cur_fn))
+                    continue
+            if ctype == "import_statement":
+                self._import(current, cur_scope)
+                continue
+            if ctype == "decorator" and current.parent is not None:
+                self._decorator(current, cur_scope)
+                continue
+            children = self._maybe_symbol(current, outer, cur_scope, cur_class, cur_fn)
+            if children is not None:
+                stack.extend(reversed(children))
+                continue
+            if ctype in ("call_expression", "new_expression"):
+                field = "function" if ctype == "call_expression" else "constructor"
+                target = _dotted(current.child_by_field_name(field), self.source)
+                if target:
+                    self._ref(cur_scope, target, "call", current)
+            stack.extend((c, c, cur_scope, cur_class, cur_fn) for c in reversed(current.children))
+
+    def _maybe_symbol(
+        self,
+        node: Node,
+        outer: Node,
+        scope: str | None,
+        class_scope: str | None,
+        in_function: bool,
+    ) -> list[tuple[Node, Node, str | None, str | None, bool]] | None:
+        ctype = node.type
+        kind: str | None = None
+        name_node: Node | None = None
+        body: Node | None = None
+        header_node = node
+        if in_function:
+            return None
+        if ctype in _FUNCTION_DECLS:
+            kind, name_node, body = "function", node.child_by_field_name("name"), None
+        elif ctype in _CLASS_DECLS:
+            kind, name_node = "class", node.child_by_field_name("name")
+        elif ctype == "method_definition" and class_scope is not None:
+            kind, name_node = "method", node.child_by_field_name("name")
+        elif ctype in _TYPE_DECLS:
+            kind, name_node = _TYPE_DECLS[ctype], node.child_by_field_name("name")
+        elif ctype == "lexical_declaration" and scope is None:
+            declarators = [c for c in node.named_children if c.type == "variable_declarator"]
+            if len(declarators) == 1:
+                value = declarators[0].child_by_field_name("value")
+                if value is not None and value.type in _FUNCTION_VALUES:
+                    kind, name_node = "function", declarators[0].child_by_field_name("name")
+                    header_node = value
+        if kind is None or name_node is None:
+            return None
+        body = header_node.child_by_field_name("body")
+        name = text(name_node, self.source)
+        local = f"{scope}.{name}" if scope else name
+        header_end = body.start_byte if body is not None else node.end_byte
+        signature = squash(self.source[outer.start_byte : header_end].decode("utf-8", "replace"))
+        span = self.source[outer.start_byte : outer.end_byte]
+        tokens = leaf_tokens(outer, self.source, _COMMENTS)
+        self.result.symbols.append(
+            SymbolDef(
+                local_name=local,
+                name=name,
+                kind=kind,
+                parent_name=scope,
+                start_line=outer.start_point[0] + 1,
+                end_line=outer.end_point[0] + 1,
+                start_byte=outer.start_byte,
+                end_byte=outer.end_byte,
+                signature=signature.rstrip("{ ").rstrip(),
+                docstring=None,
+                body_hash=sha1(span),
+                shape_hash=shape_hash(tokens, name),
+                tokens=tokens,
+                has_error=outer.has_error,
+            )
+        )
+        if kind == "class":
+            for heritage in node.named_children:
+                if heritage.type != "class_heritage":
+                    continue
+                for clause in heritage.named_children:
+                    if clause.type == "extends_clause":
+                        target = _dotted(clause.child_by_field_name("value"), self.source)
+                        if target:
+                            self._ref(local, target, "inherits", clause)
+            for child in node.children:
+                if child.type == "decorator":
+                    self._decorator(child, scope)
+        if kind in ("interface", "type"):
+            return []
+        if body is None:
+            return []
+        is_class = kind == "class"
+        return [
+            (c, c, local, local if is_class else class_scope, not is_class) for c in body.children
+        ]
+
+    def _decorator(self, node: Node, scope: str | None) -> None:
+        for expr in node.named_children:
+            target_node = (
+                expr.child_by_field_name("function") if expr.type == "call_expression" else expr
+            )
+            target = _dotted(target_node, self.source)
+            if target:
+                self._ref(scope, target, "decorates", expr)
+
+    def _ref(self, scope: str | None, target: str, kind: str, node: Node) -> None:
+        self.result.refs.append(
+            RefDef(
+                scope=scope,
+                target=target,
+                kind=kind,
+                line=node.start_point[0] + 1,
+                start_col=node.start_point[1],
+                end_line=node.end_point[0] + 1,
+                end_col=node.end_point[1],
+            )
+        )
+
+    def _import(self, node: Node, scope: str | None) -> None:
+        module = _string_value(node.child_by_field_name("source"), self.source)
+        line = node.start_point[0] + 1
+        clause = next((c for c in node.named_children if c.type == "import_clause"), None)
+        if clause is None:
+            self.result.imports.append(ImportDef(module, 0, None, None, line, scope))
+            return
+        for part in clause.named_children:
+            if part.type == "identifier":
+                self.result.imports.append(
+                    ImportDef(module, 0, "default", text(part, self.source), line, scope)
+                )
+            elif part.type == "namespace_import":
+                ident = next((c for c in part.named_children if c.type == "identifier"), None)
+                self.result.imports.append(
+                    ImportDef(module, 0, None, text(ident, self.source) or None, line, scope)
+                )
+            elif part.type == "named_imports":
+                for spec in part.named_children:
+                    if spec.type != "import_specifier":
+                        continue
+                    name = text(spec.child_by_field_name("name"), self.source)
+                    alias = text(spec.child_by_field_name("alias"), self.source) or None
+                    self.result.imports.append(ImportDef(module, 0, name, alias, line, scope))
+
+
+def parse_typescript(source: bytes, tsx: bool = False) -> ParseResult:
+    return TypeScriptExtractor(source, tsx).run()

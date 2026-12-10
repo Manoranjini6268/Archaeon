@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+from archaeon.parsing import parse
+
+PY = b'''"""Module doc."""
+import os.path as osp
+from . import sibling
+from ..pkg.mod import thing as other, helper
+from x import *
+
+
+@register("auth")
+class Validator(Base, mixins.Logging):
+    """Validates things."""
+
+    def check(self, token: str, *, strict: bool = False) -> bool:
+        # a comment that should not affect the shape
+        value = helper(token)
+        return self.normalize(value) and osp.exists(value)
+
+    def normalize(self, v):
+        def inner():
+            return deep_call()
+        return v.strip()
+
+
+def top(a, b=compute_default()):
+    return Validator().check(a)
+'''
+
+
+def by_name(result):
+    return {s.local_name: s for s in result.symbols}
+
+
+def test_python_symbols():
+    result = parse("python", PY)
+    assert result is not None and result.status == "ok"
+    syms = by_name(result)
+    assert set(syms) == {"Validator", "Validator.check", "Validator.normalize", "top"}
+    assert syms["Validator"].kind == "class"
+    assert syms["Validator"].docstring == "Validates things."
+    assert syms["Validator"].start_line == 8  # decorator line included in span
+    assert syms["Validator.check"].kind == "method"
+    assert syms["Validator.check"].parent_name == "Validator"
+    assert (
+        syms["Validator.check"].signature
+        == "def check(self, token: str, *, strict: bool = False) -> bool"
+    )
+    assert syms["top"].kind == "function"
+
+
+def test_python_imports():
+    result = parse("python", PY)
+    imports = {(i.module, i.level, i.name, i.alias) for i in result.imports}
+    assert ("os.path", 0, None, "osp") in imports
+    assert ("", 1, "sibling", None) in imports
+    assert ("pkg.mod", 2, "thing", "other") in imports
+    assert ("pkg.mod", 2, "helper", None) in imports
+    assert ("x", 0, "*", None) in imports
+
+
+def test_python_refs():
+    result = parse("python", PY)
+    refs = {(r.scope, r.target, r.kind) for r in result.refs}
+    assert (None, "register", "decorates") in refs
+    assert ("Validator", "Base", "inherits") in refs
+    assert ("Validator", "mixins.Logging", "inherits") in refs
+    assert ("Validator.check", "helper", "call") in refs
+    assert ("Validator.check", "self.normalize", "call") in refs
+    assert ("Validator.check", "osp.exists", "call") in refs
+    # nested function calls are attributed to the enclosing indexed symbol
+    assert ("Validator.normalize", "deep_call", "call") in refs
+    # default argument evaluated at module scope
+    assert (None, "compute_default", "call") in refs
+    assert ("top", "Validator", "call") in refs
+
+
+def test_shape_hash_ignores_comments_whitespace_and_own_name():
+    a = parse("python", b"def f(x):\n    # note\n    return x + 1\n").symbols[0]
+    b = parse("python", b"def g(x):\n\n    return   x + 1\n").symbols[0]
+    c = parse("python", b"def g(x):\n    return x + 2\n").symbols[0]
+    assert a.shape_hash == b.shape_hash
+    assert a.body_hash != b.body_hash
+    assert a.shape_hash != c.shape_hash
+
+
+def test_syntax_errors_are_retained():
+    result = parse("python", b"def ok():\n    pass\n\ndef broken(:\n    pass\n")
+    assert result.error_count > 0
+    assert result.status == "partial"
+    names = {s.local_name for s in result.symbols}
+    assert "ok" in names
+
+
+TS = b"""import def0, { a as b, c } from "./x";
+import * as ns from "lib";
+@Dec()
+export class K extends Base implements I {
+  m(a: number): string { return ns.f(a); }
+}
+export function g<T>(x: T): T { return h(x); }
+export const arrow = async (y: string) => { k(); };
+interface I { z: number }
+"""
+
+
+def test_typescript_extraction():
+    result = parse("typescript", TS)
+    syms = by_name(result)
+    assert set(syms) == {"K", "K.m", "g", "arrow", "I"}
+    assert syms["K.m"].kind == "method"
+    assert syms["arrow"].kind == "function"
+    assert syms["I"].kind == "interface"
+    imports = {(i.module, i.name, i.alias) for i in result.imports}
+    assert ("./x", "default", "def0") in imports
+    assert ("./x", "a", "b") in imports
+    assert ("lib", None, "ns") in imports
+    refs = {(r.scope, r.target, r.kind) for r in result.refs}
+    assert ("K.m", "ns.f", "call") in refs
+    assert ("K", "Base", "inherits") in refs
+    assert ("g", "h", "call") in refs
+    assert ("arrow", "k", "call") in refs
+    assert any(r.kind == "decorates" and r.target == "Dec" for r in result.refs)
