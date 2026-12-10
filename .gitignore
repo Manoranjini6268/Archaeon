@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+
+# Node / web
+node_modules/
+web/dist/
+
+# Archaeon local data
+.archaeon/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Generated fixtures
+fixtures/out/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local tool settings
+.claude/
+.env
+.env.*
