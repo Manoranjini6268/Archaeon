@@ -314,6 +314,61 @@ def _ancestor_set(conn: sqlite3.Connection, rid: int, sha: str) -> set[str]:
     }
 
 
+_INTRO_INTENT = re.compile(r"\b(introduc\w*|creat\w*|first|origin\w*|exist\w*|written)\b", re.I)
+
+
+def _focus_commit(question: str, gathered: dict, candidates: list[EvidenceItem]) -> str | None:
+    """The commit the question is most likely about.
+
+    Scored by overlap between question terms and each candidate commit's evidence text
+    (message, PR and the diffs retrieved for it); ties prefer the introducing commit for
+    "why was X introduced/created" questions and the latest change otherwise.
+    """
+    shas = list(dict.fromkeys(e.commit_sha for e in candidates if e.commit_sha))
+    if not shas:
+        return None
+    terms = {t.strip('"*') for t in (fts_query(question) or "").split(" OR ") if t}
+    generation: dict[str, int] = {}
+    lineage = gathered.get("lineage") or {}
+    for node in lineage.get("nodes", []):
+        info = node.get("first_commit_info") or {}
+        generation[node["first_commit"]] = info.get("generation", 0)
+    for edge in lineage.get("edges", []):
+        generation[edge["commit"]["sha"]] = edge["commit"]["generation"]
+    messages: dict[str, str] = {}
+    diffs: dict[str, str] = {}
+    for item in gathered["evidence"]:
+        if item.commit_sha not in shas:
+            continue
+        bucket = diffs if item.kind == "hunk" else messages
+        bucket[item.commit_sha] = bucket.get(item.commit_sha, "") + "\n" + item.text.lower()
+    # Terms found in many candidate commits discriminate less (inverse document frequency).
+    df = {
+        t: sum(1 for sha in shas if t in messages.get(sha, "") or t in diffs.get(sha, ""))
+        for t in terms
+    }
+    weights = {e.commit_sha: e.weight for e in candidates}
+    intro = set(gathered["introducing_commits"])
+    wants_origin = bool(_INTRO_INTENT.search(question))
+    latest = max(shas, key=lambda s: generation.get(s, 0))
+
+    def score(sha: str) -> tuple[float, float]:
+        overlap = 0.0
+        for t in terms:
+            if not df[t]:
+                continue
+            if t in messages.get(sha, ""):
+                overlap += 1.0 / df[t]
+            elif t in diffs.get(sha, ""):
+                overlap += 0.5 / df[t]
+        bonus = (
+            0.5 if (wants_origin and sha in intro) or (not wants_origin and sha == latest) else 0.0
+        )
+        return (overlap + bonus, weights.get(sha, 0.0))
+
+    return max(shas, key=score)
+
+
 def deterministic_answer(question: str, gathered: dict) -> dict:
     evidence: list[EvidenceItem] = gathered["evidence"]
     subject = gathered["subject"]
@@ -369,33 +424,43 @@ def deterministic_answer(question: str, gathered: dict) -> dict:
     # Documented reasons come only from commits (and their PRs) in the subject's own
     # lineage; without a subject, from commit/PR evidence that matched the question.
     lineage_commits = set(gathered["lineage_commits"])
-    reason_sources = sorted(
-        (
-            e
-            for e in evidence
-            if e.kind in ("commit", "pr") and (not subject or e.commit_sha in lineage_commits)
-        ),
-        key=lambda e: (e.commit_sha not in introducing, -e.weight),
-    )
-    documented = []
-    for item in reason_sources:
+    candidates = [
+        e
+        for e in evidence
+        if e.kind in ("commit", "pr") and (not subject or e.commit_sha in lineage_commits)
+    ]
+    focus = _focus_commit(question, gathered, candidates)
+    focus_reasons: list[dict] = []
+    context_reasons: list[dict] = []
+    for item in sorted(candidates, key=lambda e: -e.weight):
         for sentence in reason_sentences(item.text)[:2]:
-            documented.append({"text": sentence, "evidence": [item.label], "kind": "documented"})
-        if len(documented) >= 3:
-            break
+            claim = {"text": sentence, "evidence": [item.label], "kind": "documented"}
+            if item.commit_sha == focus:
+                focus_reasons.append(claim)
+            elif len(context_reasons) < 2:
+                claim["text"] = f"(for an earlier change, {item.commit_sha[:12]}) {sentence}"
+                claim["scope"] = "context"
+                context_reasons.append(claim)
 
     uncertainty: list[str] = []
-    if documented:
+    focus_item = by_commit.get(focus) if focus else None
+    focus_desc = (
+        f'the change in {focus[:12]} ("{focus_item.text.splitlines()[0]}")'
+        if focus and focus_item
+        else "this change"
+    )
+    if focus_reasons:
         status = "documented"
-        claims.extend(documented)
-        lead = "The history documents a reason"
+        lead = f"The history documents a reason for {focus_desc}"
     else:
         status = "undocumented"
-        lead = "The motivation is undocumented in the indexed history"
+        lead = f"The motivation for {focus_desc} is undocumented in the indexed history"
         uncertainty.append(
-            "Commit messages and diffs show what changed, but none states why. "
-            "Any explanation beyond the cited changes would be inference."
+            "The cited commit and diffs show what changed, but do not state why. "
+            "Any explanation beyond them would be inference."
         )
+    claims.extend(focus_reasons)
+    claims.extend(context_reasons)
     if gathered["lineage"] and any(e["ambiguous"] for e in gathered["lineage"]["edges"]):
         uncertainty.append(
             "Some lineage links are ambiguous; alternatives are listed in the lineage view."

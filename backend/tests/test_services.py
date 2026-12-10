@@ -116,7 +116,9 @@ def test_question_with_documented_reason(indexed):
     assert ans["status"] == "documented"
     assert ans["subject"]["qualified_name"] == "app.security.validate"
     labels = {e["label"]: e for e in ans["evidence"]}
-    documented = [c for c in ans["claims"] if c["kind"] == "documented"]
+    documented = [
+        c for c in ans["claims"] if c["kind"] == "documented" and c.get("scope") != "context"
+    ]
     assert documented
     assert all(labels[label]["commit_sha"] == c2 for c in documented for label in c["evidence"])
     assert "prevent cache poisoning" in " ".join(c["text"] for c in documented)

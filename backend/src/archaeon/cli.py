@@ -316,6 +316,31 @@ def export_cmd(
         sys.stdout.write(text)
 
 
+@app.command("eval")
+def eval_cmd(
+    bench: Annotated[bool, typer.Option(help="Also run the scaled performance benchmark.")] = False,
+    bench_commits: Annotated[int, typer.Option(help="Commits in the benchmark repository.")] = 500,
+    workdir: Annotated[Path | None, typer.Option(help="Keep fixtures and databases here.")] = None,
+    out: Annotated[
+        Path | None, typer.Option("--out", "-o", help="Write the JSON report here.")
+    ] = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Evaluate lineage, dependencies and evidence on the labeled synthetic fixture."""
+    from archaeon import evaluation
+
+    report = evaluation.run(workdir, bench=bench, bench_commits=bench_commits)
+    if out:
+        out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    if as_json:
+        typer.echo(json.dumps(report, indent=2))
+    else:
+        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
+        typer.echo(evaluation.to_markdown(report))
+    if not all(report["checks"].values()):
+        raise typer.Exit(code=2)
+
+
 @app.command()
 def serve(
     host: str = "127.0.0.1",

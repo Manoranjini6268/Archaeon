@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from rapidfuzz import fuzz
 from rapidfuzz.distance import Indel
 
-MATCHER_VERSION = 1
+MATCHER_VERSION = 1  # bump when matching output changes
 CANDIDATE_THRESHOLD = 0.6
 TIE_MARGIN = 0.05
 HIGH_CONFIDENCE = 0.9
@@ -208,6 +208,12 @@ def match(
 
     # Stage 3: scored candidates.
     restrict = len(rest_old) * len(rest_new) > MAX_PAIRWISE
+    old_names: dict[str, int] = defaultdict(int)
+    new_names: dict[str, int] = defaultdict(int)
+    for s in rest_old:
+        old_names[s.name] += 1
+    for s in rest_new:
+        new_names[s.name] += 1
     scored: dict[int, list[tuple[float, Sym, dict[str, float]]]] = defaultdict(list)
     for new in rest_new:
         for old in rest_old:
@@ -216,6 +222,14 @@ def match(
             if restrict and old.name != new.name and old.path != new.path:
                 continue
             score, parts = similarity(old, new)
+            if (
+                old.name == new.name
+                and old_names[old.name] == 1
+                and new_names[new.name] == 1
+                and parts["body"] >= 0.8
+            ):
+                # A unique same-name pair with a highly similar body: moved and tweaked.
+                score = max(score, 0.85 + 0.15 * parts["body"])
             if score >= CANDIDATE_THRESHOLD and parts["body"] >= 0.5:
                 scored[new.version_id].append((score, old, parts))
     new_by_id = {s.version_id: s for s in rest_new}
