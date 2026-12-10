@@ -33,3 +33,4 @@ Thumbs.db
 .env
 .env.*
 backend/src/archaeon/web_dist/
+*.tsbuildinfo

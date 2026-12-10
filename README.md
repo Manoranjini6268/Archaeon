@@ -1,54 +1,146 @@
 # Archaeon
 
 A local-first software archaeology workbench. Archaeon reconstructs how a repository
-evolved: symbol lineage across revisions, dependency changes, and evidence-backed
-answers about why code changed — always pinned to immutable commit SHAs.
+evolved: symbol lineage across renames, moves, splits and merges; dependency changes
+between revisions; and evidence-backed answers about why code changed, always pinned
+to immutable commit SHAs.
 
-> Status: early development (project scaffolding).
+Status: P0 feature set (PRD R1–R10) implemented and evaluated. Python and
+TypeScript/TSX are supported.
 
 ## Principles
 
 - **Read-only.** Archaeon reads the Git object store through the Git CLI with argument
-  arrays. It never checks out, never runs hooks, never executes repository code.
+  arrays. It never checks out, never runs hooks, filters or fsmonitor, never fetches,
+  and never executes repository code.
 - **SHA is identity, the DAG is chronology.** Author timestamps are metadata, not order.
-- **Uncertainty is data.** Ambiguous lineage, unresolved imports and undocumented
-  motivations are surfaced, not hidden.
-- **Local by default.** Binds to `127.0.0.1`. Optional model providers are BYOK and
-  never receive source without explicit approval.
+- **Uncertainty is data.** Ambiguous lineage, unresolved imports, truncated history and
+  undocumented motivations are surfaced, not hidden.
+- **Local by default.** The server binds to `127.0.0.1` and rejects non-local `Host`
+  headers. Model providers are optional and never receive source without approval.
 
-## Layout
+## Features
 
-```
-backend/   Python package `archaeon` (indexer, SQLite index, FastAPI, CLI)
-web/       React + TypeScript + Vite workbench
-fixtures/  Synthetic Git history generator with labeled ground truth
-docs/adr/  Architecture decision records
-```
+| Area | What it does |
+|---|---|
+| Ingestion | Git DAG with generation numbers, refs, file changes, diff hunks; incremental, resumable, cancellable background jobs |
+| Symbols | Tree-sitter extraction of functions, classes, methods, interfaces and types; imports and references (calls, inheritance, decorators) |
+| Lineage | Staged matcher across commits and every merge parent with kind, score, confidence and ambiguity |
+| Time travel | Files, symbols and the dependency graph at any indexed revision |
+| Compare | Two revisions: moved / renamed / modified / reformatted / added / removed symbols, per-symbol diffs, dependency deltas |
+| Search | SQLite FTS5 (BM25) over symbols, commit messages and hunks, restricted to the revision's ancestry; optional embedding rerank |
+| Evidence desk | Cited answers with documented / undocumented / no-evidence status, uncertainty notes and optional local or remote model synthesis |
+| Export | JSON and Markdown dossiers with pinned SHAs, permalinks and evidence hashes |
+| Workbench | Dashboard, history atlas (commit DAG lanes, hotspots), symbol explorer, compare, evidence desk, index settings |
 
 ## Getting started
 
 Requires Python 3.11+, Git 2.30+, [uv](https://docs.astral.sh/uv/) and Node 20+.
 
 ```bash
-cd backend
-uv sync
-uv run archaeon index /path/to/repo --max-commits 500
-uv run archaeon commits /path/to/repo --limit 20
-uv run archaeon serve            # API on http://127.0.0.1:8765
-uv run pytest
-```
-
-Web workbench (development):
-
-```bash
+# Build the workbench into the Python package (served by `archaeon serve`)
 cd web
-npm install
-npm run dev                      # proxies /api to the local server
+npm ci
+npm run build
+
+# Install and run
+cd ../backend
+uv sync
+uv run archaeon serve            # http://127.0.0.1:8765
 ```
 
-Generate the synthetic fixture repository:
+Open the workbench, import a local repository path and indexing starts in the
+background. Everything can also be done from the CLI:
+
+```bash
+uv run archaeon index /path/to/repo --max-commits 500
+uv run archaeon commits -r /path/to/repo --limit 20
+uv run archaeon history validate_token -r /path/to/repo
+uv run archaeon search "cache poisoning" -r /path/to/repo
+uv run archaeon ask "Why was strict mode added to validate_token?" -r /path/to/repo
+uv run archaeon compare v1.0 HEAD -r /path/to/repo
+uv run archaeon export "Why was strict mode added?" -r /path/to/repo -o dossier.md
+```
+
+Every command accepts `--db` (default `~/.archaeon/archaeon.sqlite3` or `$ARCHAEON_DB`)
+and most accept `--json`.
+
+For UI development, run the API with `uv run archaeon serve` and the Vite dev server
+with `npm run dev` in `web/`; it proxies `/api` to `127.0.0.1:8765`.
+
+## Optional model synthesis
+
+The deterministic answer is always available. To have a model rewrite it from the same
+evidence (claims citing unknown evidence are removed):
+
+- **Ollama (local):** run Ollama and choose it in the evidence desk or pass
+  `--model ollama`. `ARCHAEON_OLLAMA_URL` and `ARCHAEON_OLLAMA_MODEL` override the
+  defaults.
+- **Anthropic (remote):** `uv sync --extra assistant`, set `ANTHROPIC_API_KEY`, choose
+  it and explicitly allow sending evidence (`--model anthropic --allow-remote`). The
+  default model is `claude-opus-5-5` (`ARCHAEON_CLAUDE_MODEL` overrides it).
+
+Pull-request metadata (titles and descriptions of PRs that contain a commit) can be
+fetched from GitHub per repository when enabled in index settings; set `GITHUB_TOKEN`
+for higher rate limits. Responses are cached for seven days.
+
+## Configuration
+
+| Variable | Purpose |
+|---|---|
+| `ARCHAEON_DB` | Index database path |
+| `ARCHAEON_ALLOWED_ROOTS` | `os.pathsep`-separated directories the API may import repositories from |
+| `ARCHAEON_ALLOWED_HOSTS` | Extra `Host` header values accepted by the API (comma-separated) |
+| `ARCHAEON_WEB_DIST` | Serve the workbench from another build directory |
+| `ARCHAEON_EMBEDDINGS=1` | Rerank search with sentence-transformers (`uv sync --extra embeddings`) |
+
+## Evaluation
+
+`uv run archaeon eval` builds a labeled synthetic history (39 commits covering edits,
+renames, moves, file renames, splits, merges, a branch merge, a deleted module and
+ambiguous clones), indexes it and reports:
+
+| Metric | Archaeon | Baseline |
+|---|---|---|
+| Lineage precision, high confidence | 1.00 | — |
+| Lineage recall, any confidence | 0.98 | 0.37 (qualified name only) |
+| Abstention where a 1:1 link would be wrong | 0.87 | — |
+| Dependency precision / recall | 1.00 / 1.00 | — |
+| Evidence Recall@5 | 1.00 | 0.97 (git log grep) |
+| Documented vs undocumented accuracy | 1.00 | — |
+
+`uv run archaeon eval --bench` adds a scaled repository (500 commits, ~50k LOC) and
+reports indexing time, peak memory and search latency. CI runs the evaluation and
+uploads the report.
+
+## Limitations
+
+- Lineage follows commits as recorded. Squash merges collapse intermediate history and
+  rebases rewrite it; Archaeon reports what the indexed DAG contains.
+- History older than `max_commits` or missing in a shallow clone is a boundary: answers
+  say the history is truncated instead of guessing an origin.
+- Rename-with-rewrite and split/merge links are deliberately not high confidence; very
+  large rewrites can lose lineage.
+- Dependency resolution is static: dynamic imports, runtime dispatch and
+  monkey-patching are reported as unresolved. TypeScript path aliases are not resolved.
+- Pull-request evidence is GitHub-only and requires network access when enabled.
+- Only Python and TypeScript/TSX are parsed; other files appear in history and search
+  but have no symbols.
+
+## Layout
+
+```
+backend/   Python package `archaeon`: Git layer, indexer, SQLite index, services,
+           FastAPI app, CLI, synthetic fixture and evaluation harness
+web/       React + TypeScript + Vite workbench (builds into the Python package)
+docs/adr/  Architecture decision records
+```
+
+## Development
 
 ```bash
 cd backend
-uv run python -m archaeon.fixtures.synth ../fixtures/out/synthetic
+uv run pytest
+uv run ruff check src tests && uv run ruff format --check src tests
+cd ../web && npm run build
 ```
