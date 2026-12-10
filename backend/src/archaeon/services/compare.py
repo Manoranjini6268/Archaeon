@@ -1,0 +1,189 @@
+"""Two-revision comparison: symbol and dependency-edge changes with provenance."""
+
+from __future__ import annotations
+
+import difflib
+import sqlite3
+from collections import defaultdict
+
+from archaeon.services.common import (
+    ancestors,
+    blob_permalink,
+    commit_dict,
+    commit_row,
+    get_repo,
+    git_for,
+    resolve_revision,
+    symbol_dict,
+    symbols_at,
+)
+from archaeon.services.graph import edge_keys
+
+MAX_DIFF_LINES = 400
+MAX_LISTED = 1000
+
+
+def _source(reader, cache: dict[str, bytes], row: sqlite3.Row) -> list[str]:
+    blob = row["blob_sha"]
+    if blob not in cache:
+        cache[blob] = reader.read(blob) or b""
+    text = cache[blob][row["start_byte"] : row["end_byte"]].decode("utf-8", errors="replace")
+    return text.splitlines()
+
+
+def compare(
+    conn: sqlite3.Connection,
+    rid: int,
+    base_rev: str,
+    head_rev: str,
+    path: str | None = None,
+    include_diffs: bool = True,
+) -> dict:
+    repo = get_repo(conn, rid)
+    base = resolve_revision(conn, rid, base_rev)
+    head = resolve_revision(conn, rid, head_rev)
+    git = git_for(repo)
+
+    def in_scope(p: str) -> bool:
+        return path is None or p == path or p.startswith(path.rstrip("/") + "/")
+
+    base_rows = [r for r in symbols_at(conn, rid, base) if in_scope(r["path"])]
+    head_rows = [r for r in symbols_at(conn, rid, head) if in_scope(r["path"])]
+
+    file_changes = [
+        {
+            "status": c.status,
+            "similarity": c.similarity,
+            "old_path": c.old_path,
+            "new_path": c.new_path,
+        }
+        for c in git.diff_tree(base, head)
+        if (c.old_path and in_scope(c.old_path)) or (c.new_path and in_scope(c.new_path))
+    ]
+    renamed_to = {c["old_path"]: c["new_path"] for c in file_changes if c["status"] == "R"}
+
+    head_by_key = {(r["path"], r["local_name"]): r for r in head_rows}
+    unmatched_head = dict(head_by_key)
+    unmatched_base: list[sqlite3.Row] = []
+    pairs: list[tuple[sqlite3.Row, sqlite3.Row, str]] = []
+    for r in base_rows:
+        new_path = renamed_to.get(r["path"], r["path"])
+        h = unmatched_head.pop((new_path, r["local_name"]), None)
+        if h is None:
+            unmatched_base.append(r)
+            continue
+        if r["body_hash"] == h["body_hash"]:
+            status = "unchanged" if new_path == r["path"] else "file_renamed"
+        elif r["shape_hash"] == h["shape_hash"]:
+            status = "reformatted"
+        else:
+            status = "modified"
+        pairs.append((r, h, status))
+
+    # Moves / renames: exact shape first, then same local name in a different file.
+    head_by_shape: dict[str, list[sqlite3.Row]] = defaultdict(list)
+    for h in unmatched_head.values():
+        head_by_shape[h["shape_hash"]].append(h)
+    still_base = []
+    for r in unmatched_base:
+        cands = [
+            h
+            for h in head_by_shape.get(r["shape_hash"], [])
+            if (h["path"], h["local_name"]) in unmatched_head
+        ]
+        if len(cands) == 1:
+            h = cands[0]
+            unmatched_head.pop((h["path"], h["local_name"]))
+            status = "moved" if h["path"] != r["path"] else "renamed"
+            pairs.append((r, h, status))
+        else:
+            still_base.append(r)
+    by_local: dict[str, list[sqlite3.Row]] = defaultdict(list)
+    for h in unmatched_head.values():
+        by_local[h["local_name"]].append(h)
+    removed = []
+    for r in still_base:
+        cands = by_local.get(r["local_name"], [])
+        cands = [h for h in cands if (h["path"], h["local_name"]) in unmatched_head]
+        if len(cands) == 1:
+            h = cands[0]
+            unmatched_head.pop((h["path"], h["local_name"]))
+            pairs.append((r, h, "moved_modified"))
+        else:
+            removed.append(r)
+    added = list(unmatched_head.values())
+
+    changed = [p for p in pairs if p[2] != "unchanged"]
+    blob_cache: dict[str, bytes] = {}
+    entities = []
+    with git.blob_reader() as reader:
+        for b, h, status in changed[:MAX_LISTED]:
+            item = {
+                "status": status,
+                "base": symbol_dict(repo, b, base),
+                "head": symbol_dict(repo, h, head),
+            }
+            if include_diffs and status not in ("file_renamed",):
+                diff = list(
+                    difflib.unified_diff(
+                        _source(reader, blob_cache, b),
+                        _source(reader, blob_cache, h),
+                        fromfile=f"{b['path']}@{base[:12]}",
+                        tofile=f"{h['path']}@{head[:12]}",
+                        lineterm="",
+                        n=2,
+                    )
+                )
+                item["diff"] = "\n".join(diff[:MAX_DIFF_LINES])
+            entities.append(item)
+
+    # Dependency edges, with base names mapped through detected moves/renames.
+    rename_map = {b["qualified_name"]: h["qualified_name"] for b, h, _ in pairs}
+    base_edges = edge_keys(conn, rid, base)
+    head_edges = edge_keys(conn, rid, head)
+    mapped_base = {(rename_map.get(s, s), rename_map.get(t, t), ty) for s, t, ty in base_edges}
+
+    def scoped(edges: set[tuple[str, str, str]]) -> list[dict]:
+        out = [
+            {"source": s, "target": t, "type": ty, "unresolved": t.startswith("?")}
+            for s, t, ty in sorted(edges)
+        ]
+        return out[:MAX_LISTED]
+
+    base_anc = ancestors(conn, rid, base)
+    head_anc = ancestors(conn, rid, head)
+    between = head_anc - base_anc
+    relation = (
+        "ancestor" if base in head_anc else ("descendant" if head in base_anc else "diverged")
+    )
+    counts = defaultdict(int)
+    for _, _, status in pairs:
+        counts[status] += 1
+    return {
+        "base": commit_dict(repo, commit_row(conn, rid, base)),
+        "head": commit_dict(repo, commit_row(conn, rid, head)),
+        "relation": relation,
+        "commits_between": len(between),
+        "path": path,
+        "summary": {
+            "added": len(added),
+            "removed": len(removed),
+            **{k: v for k, v in counts.items()},
+            "edges_added": len(head_edges - mapped_base),
+            "edges_removed": len(mapped_base - head_edges),
+            "files_changed": len(file_changes),
+        },
+        "added": [symbol_dict(repo, h, head) for h in added[:MAX_LISTED]],
+        "removed": [symbol_dict(repo, b, base) for b in removed[:MAX_LISTED]],
+        "changed": entities,
+        "edges_added": scoped(head_edges - mapped_base),
+        "edges_removed": scoped(mapped_base - head_edges),
+        "file_changes": [
+            fc
+            | {
+                "base_link": blob_permalink(repo, base, fc["old_path"]) if fc["old_path"] else None,
+                "head_link": blob_permalink(repo, head, fc["new_path"]) if fc["new_path"] else None,
+            }
+            for fc in file_changes[:MAX_LISTED]
+        ],
+    }

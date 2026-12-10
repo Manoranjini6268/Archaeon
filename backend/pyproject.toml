@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 embeddings = ["sentence-transformers>=2.7"]
+assistant = ["anthropic>=0.80"]
 
 [project.scripts]
 archaeon = "archaeon.cli:app"

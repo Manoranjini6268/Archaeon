@@ -86,3 +86,65 @@ class RepoBuilder:
 @pytest.fixture
 def repo_builder(tmp_path: Path) -> RepoBuilder:
     return RepoBuilder(tmp_path / "repo")
+
+
+AUTH_V1 = """def validate(token):
+    if not token:
+        raise ValueError("empty")
+    return token.strip()
+
+
+def helper(x):
+    return x * 2
+"""
+
+AUTH_V2 = '''from app.util import normalize
+
+
+def validate(token, strict=False):
+    """Validate a token; reject whitespace when strict."""
+    if not token:
+        raise ValueError("empty")
+    if strict and " " in token:
+        raise ValueError("whitespace")
+    return normalize(token)
+
+
+def helper(x):
+    return x * 2
+'''
+
+
+@pytest.fixture
+def sample_history(repo_builder):
+    """Four-commit history: add, modify with a documented reason, move, file rename."""
+    rb = repo_builder
+    rb.write("app/__init__.py", "")
+    rb.write("app/util.py", "def normalize(v):\n    return v.strip()\n")
+    rb.write("app/auth.py", AUTH_V1)
+    c1 = rb.commit("Add token validation")
+    rb.write("app/auth.py", AUTH_V2)
+    c2 = rb.commit(
+        "Add strict mode to validate\n\nTokens containing spaces broke the session cache, "
+        "so strict mode rejects them to prevent cache poisoning."
+    )
+    rb.write("app/auth.py", AUTH_V2.split("\n\ndef helper")[0] + "\n")
+    rb.write(
+        "app/util.py",
+        "def normalize(v):\n    return v.strip()\n\n\ndef helper(x):\n    return x * 2\n",
+    )
+    c3 = rb.commit("Move helper into util")
+    rb.move("app/auth.py", "app/security.py")
+    c4 = rb.commit("Rename auth module to security")
+    return rb, (c1, c2, c3, c4)
+
+
+@pytest.fixture
+def indexed(sample_history, tmp_path):
+    from archaeon.indexing.ingest import IndexOptions, index_repository
+    from archaeon.storage import connect
+
+    rb, shas = sample_history
+    conn = connect(tmp_path / "svc.sqlite3")
+    stats = index_repository(conn, rb.path, IndexOptions(max_commits=None))
+    return conn, stats.repository_id, shas
