@@ -246,6 +246,9 @@ class Indexer:
                 if self.should_cancel():
                     raise IndexCancelled(f"cancelled after {start} of {total} commits")
                 batch = todo[start : start + BATCH_SIZE]
+                self.progress(
+                    start, total, f"indexing commits {start + 1}-{start + len(batch)} of {total}"
+                )
                 with transaction(self.conn):
                     for commit in batch:
                         self._index_commit(commit, next_seq)

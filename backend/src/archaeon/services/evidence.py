@@ -304,6 +304,7 @@ def gather(
         "lineage": lineage_info,
         "introducing_commits": introducing,
         "lineage_commits": sorted(lineage_commits),
+        "merge_commits": _merge_commits(conn, rid, lineage_commits),
         "evidence": evidence,
     }
 
@@ -317,6 +318,31 @@ def _ancestor_set(conn: sqlite3.Connection, rid: int, sha: str) -> set[str]:
 _INTRO_INTENT = re.compile(r"\b(introduc\w*|creat\w*|first|origin\w*|exist\w*|written)\b", re.I)
 
 
+def _merge_commits(conn: sqlite3.Connection, rid: int, shas: set[str]) -> list[str]:
+    if not shas:
+        return []
+    marks = ",".join("?" * len(shas))
+    return [
+        r[0]
+        for r in conn.execute(
+            f"SELECT child_sha FROM commit_parents WHERE repository_id = ? AND child_sha IN ({marks}) "
+            "GROUP BY child_sha HAVING COUNT(*) > 1",
+            (rid, *shas),
+        )
+    ]
+
+
+def _stem(term: str) -> str:
+    """Crude suffix stripping so "capped" matches "cap" and "renamed" matches "rename"."""
+    for suffix in ("ing", "ed", "es", "s"):
+        if term.endswith(suffix) and len(term) - len(suffix) >= 3:
+            term = term[: -len(suffix)]
+            break
+    if len(term) >= 4 and term[-1] == term[-2] and term[-1] not in "sl":
+        term = term[:-1]
+    return term
+
+
 def _focus_commit(question: str, gathered: dict, candidates: list[EvidenceItem]) -> str | None:
     """The commit the question is most likely about.
 
@@ -327,7 +353,9 @@ def _focus_commit(question: str, gathered: dict, candidates: list[EvidenceItem])
     shas = list(dict.fromkeys(e.commit_sha for e in candidates if e.commit_sha))
     if not shas:
         return None
-    terms = {t.strip('"*') for t in (fts_query(question) or "").split(" OR ") if t}
+    terms = {_stem(t.strip('"*').lower()) for t in (fts_query(question) or "").split(" OR ") if t}
+    terms.discard("")
+    merges = set(gathered.get("merge_commits", []))
     generation: dict[str, int] = {}
     lineage = gathered.get("lineage") or {}
     for node in lineage.get("nodes", []):
@@ -350,7 +378,9 @@ def _focus_commit(question: str, gathered: dict, candidates: list[EvidenceItem])
     weights = {e.commit_sha: e.weight for e in candidates}
     intro = set(gathered["introducing_commits"])
     wants_origin = bool(_INTRO_INTENT.search(question))
-    latest = max(shas, key=lambda s: generation.get(s, 0))
+    # Merge commits integrate changes made elsewhere; their reasons live in the merged commits.
+    non_merge = [s for s in shas if s not in merges] or shas
+    latest = max(non_merge, key=lambda s: generation.get(s, 0))
 
     def score(sha: str) -> tuple[float, float]:
         overlap = 0.0
@@ -364,6 +394,8 @@ def _focus_commit(question: str, gathered: dict, candidates: list[EvidenceItem])
         bonus = (
             0.5 if (wants_origin and sha in intro) or (not wants_origin and sha == latest) else 0.0
         )
+        if sha in merges:
+            overlap *= 0.5
         return (overlap + bonus, weights.get(sha, 0.0))
 
     return max(shas, key=score)

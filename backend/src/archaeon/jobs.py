@@ -66,11 +66,14 @@ class JobManager:
         lock: threading.Lock,
     ) -> None:
         conn = self.db.new_connection()
+        # Status updates use their own connection so progress is visible while the
+        # indexer holds a write transaction open for a batch of commits.
+        status_conn = self.db.new_connection()
 
         def update(**fields: object) -> None:
             cols = ", ".join(f"{k} = ?" for k in fields)
-            with transaction(conn):
-                conn.execute(
+            with transaction(status_conn):
+                status_conn.execute(
                     f"UPDATE index_jobs SET {cols} WHERE id = ?", (*fields.values(), job_id)
                 )
 
@@ -97,6 +100,7 @@ class JobManager:
                 update(status="done", message=json.dumps(asdict(stats)), finished_at=utcnow())
             finally:
                 conn.close()
+                status_conn.close()
                 self._cancel.pop(job_id, None)
 
     def cancel(self, job_id: int) -> bool:

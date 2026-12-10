@@ -208,7 +208,8 @@ def evaluate_evidence(conn, rid: int, truth: dict, repo_path: Path) -> dict:
     }
     for q in truth["questions"]:
         start = time.perf_counter()
-        ans = evidence.answer_question(conn, rid, q["question"], revision=q["commit_sha"])
+        revision = q.get("revision_sha", q["commit_sha"])
+        ans = evidence.answer_question(conn, rid, q["question"], revision=revision)
         latencies.append(time.perf_counter() - start)
         top5 = [e["commit_sha"] for e in ans["evidence"][:5]]
         hit = q["commit_sha"] in top5
@@ -217,7 +218,7 @@ def evaluate_evidence(conn, rid: int, truth: dict, repo_path: Path) -> dict:
         ok = ans["status"] == expected_status
         status_ok += ok
         # Baseline: newest ancestor commits whose message contains any keyword.
-        anc = ancestors(conn, rid, q["commit_sha"])
+        anc = ancestors(conn, rid, revision)
         words = _keywords(q["question"])
         grep = sorted(
             (sha for sha in anc if any(w in commit_messages[sha][0].lower() for w in words)),
@@ -337,7 +338,7 @@ def run(workdir: Path | None = None, bench: bool = False, bench_commits: int = 5
             start = time.perf_counter()
             bstats = index_repository(bconn, bench_path, IndexOptions(max_commits=bench_commits))
             elapsed = time.perf_counter() - start
-        queries = [f"f{m:03d}_{i:02d}" for m in range(0, 60, 6) for i in (1, 7)] + [
+        queries = [f"f{m:03d}_{i:02d}" for m in range(0, 100, 10) for i in (1, 7)] + [
             "tweak",
             "move",
             "rename",

@@ -159,9 +159,18 @@ class Generator:
             }
         )
 
-    def question(self, commit: int, text: str, documented: bool, keywords: list[str]) -> None:
+    def question(
+        self, commit: int, text: str, documented: bool, keywords: list[str], at_head: bool = False
+    ) -> None:
+        """A question whose answer is commit ``commit``; asked at that commit or at HEAD."""
         self.questions.append(
-            {"commit": commit, "question": text, "documented": documented, "keywords": keywords}
+            {
+                "commit": commit,
+                "question": text,
+                "documented": documented,
+                "keywords": keywords,
+                "at_head": at_head,
+            }
         )
 
     # -- scenario ---------------------------------------------------------------------
@@ -353,6 +362,8 @@ class Generator:
         c_branch = self.commit("Cap clamp at 1000\n\nPrevents overflow in the pricing grid.")
         self.label(c_branch, "modified", ("util", "clamp"), ("util", "clamp"))
         self.question(c_branch, "Why was clamp capped?", True, ["overflow"])
+        # Asked again at HEAD, after the merge commit also touched clamp.
+        self.question(c_branch, "Why was clamp capped?", True, ["overflow"], at_head=True)
         self.git("checkout", "-q", "main")
         clamp_state = list(f.body)
         f.body.pop(0)  # main does not have the branch change yet
@@ -423,7 +434,14 @@ class Generator:
             "schema": "archaeon.fixture/v1",
             "commits": shas,
             "labels": [lab | {"commit_sha": shas[lab["commit"]]} for lab in self.labels],
-            "questions": [q | {"commit_sha": shas[q["commit"]]} for q in self.questions],
+            "questions": [
+                q
+                | {
+                    "commit_sha": shas[q["commit"]],
+                    "revision_sha": shas[-1] if q["at_head"] else shas[q["commit"]],
+                }
+                for q in self.questions
+            ],
             "dependency_truth": [list(p) for p in dependency_truth],
         }
 
@@ -439,7 +457,7 @@ def generate(out: str | Path, seed: int = 7) -> dict:
 
 
 def generate_scaled(
-    out: str | Path, modules: int = 60, funcs: int = 25, commits: int = 500, seed: int = 11
+    out: str | Path, modules: int = 100, funcs: int = 40, commits: int = 500, seed: int = 11
 ) -> dict:
     """A larger random history for performance benchmarks (no labels)."""
     out = Path(out).resolve()
@@ -482,8 +500,8 @@ def main() -> None:
     parser.add_argument(
         "--scaled", action="store_true", help="generate an unlabeled benchmark repo"
     )
-    parser.add_argument("--modules", type=int, default=60)
-    parser.add_argument("--funcs", type=int, default=25)
+    parser.add_argument("--modules", type=int, default=100)
+    parser.add_argument("--funcs", type=int, default=40)
     parser.add_argument("--commits", type=int, default=500)
     args = parser.parse_args()
     if args.scaled:

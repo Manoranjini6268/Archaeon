@@ -32,3 +32,4 @@ Thumbs.db
 .claude/
 .env
 .env.*
+backend/src/archaeon/web_dist/
