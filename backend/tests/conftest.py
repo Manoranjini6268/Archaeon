@@ -50,6 +50,33 @@ class RepoBuilder:
         (self.path / dst).parent.mkdir(parents=True, exist_ok=True)
         self.git("mv", src, dst)
 
+    def stage_raw(self, rel: str, content: bytes, mode: str = "100644") -> None:
+        """Stage a path that may be impossible to create on this filesystem."""
+        env = {**os.environ, **_ENV}
+        sha = (
+            subprocess.run(
+                ["git", "-C", str(self.path), "hash-object", "-w", "--stdin"],
+                input=content,
+                check=True,
+                capture_output=True,
+                env=env,
+            )
+            .stdout.decode()
+            .strip()
+        )
+        self.git(
+            "-c",
+            "core.protectNTFS=false",
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            f"{mode},{sha},{rel}",
+        )
+
+    def commit_index(self, message: str) -> str:
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD").strip()
+
     def commit(self, message: str) -> str:
         self.git("add", "-A")
         self.git("commit", "-q", "--allow-empty", "-m", message)
