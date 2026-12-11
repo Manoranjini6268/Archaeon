@@ -13,9 +13,10 @@ import typer
 from archaeon import __version__
 from archaeon.gitio import GitError, NotARepositoryError
 from archaeon.indexing.ingest import IndexCancelled, IndexOptions, index_repository
+from archaeon.remote import RemoteError, clones_root, looks_like_url, parse_remote_url
 from archaeon.services import compare as compare_svc
-from archaeon.services import evidence, export, history, search
-from archaeon.services.common import BadRequest, NotFound
+from archaeon.services import evidence, export, history, remotes, search
+from archaeon.services.common import BadRequest, NotFound, get_repo
 from archaeon.storage import connect, default_db_path
 
 app = typer.Typer(
@@ -32,7 +33,10 @@ DbOpt = Annotated[
     ),
 ]
 RepoOpt = Annotated[
-    Path, typer.Option("--repo", "-r", help="Repository path (default: current directory).")
+    str,
+    typer.Option(
+        "--repo", "-r", help="Repository path or the URL it was imported from (default: .)."
+    ),
 ]
 JsonOpt = Annotated[bool, typer.Option("--json", help="Print JSON instead of text.")]
 
@@ -44,8 +48,17 @@ def _out(data: object, as_json: bool, text: str) -> None:
         typer.echo(text)
 
 
-def _repo_id(conn, repo: Path) -> int:
-    path = str(repo.resolve())
+def _repo_id(conn, repo: str) -> int:
+    if looks_like_url(repo):
+        try:
+            url = parse_remote_url(repo).url
+        except RemoteError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        row = conn.execute("SELECT id FROM repositories WHERE source_url = ?", (url,)).fetchone()
+        if row is None:
+            raise typer.BadParameter(f"{repo} is not imported; run `archaeon index {repo}` first")
+        return int(row[0])
+    path = str(Path(repo).resolve())
     row = conn.execute("SELECT id FROM repositories WHERE path = ?", (path,)).fetchone()
     if row is None:
         # Accept a path inside the repository.
@@ -89,10 +102,17 @@ def _use_env_file(path: Path | None) -> None:
 
 @app.command()
 def index(
-    path: Annotated[Path, typer.Argument(help="Repository to index.")] = Path("."),
+    path: Annotated[
+        str, typer.Argument(help="Repository folder, or a URL to download and index.")
+    ] = ".",
     max_commits: Annotated[int, typer.Option(help="Newest N commits to index (0 = all).")] = 500,
     rev: Annotated[
-        list[str] | None, typer.Option("--rev", help="Revisions to index from (default HEAD).")
+        list[str] | None,
+        typer.Option(
+            "--rev",
+            help="Revisions to index from (default HEAD). For a URL: branch names to download "
+            "(default: the remote's default branch).",
+        ),
     ] = None,
     first_parent: Annotated[bool, typer.Option(help="Follow only first parents.")] = False,
     rebuild: Annotated[
@@ -100,20 +120,52 @@ def index(
     ] = False,
     db: DbOpt = None,
 ) -> None:
-    """Index a repository's history (incremental and resumable)."""
-    conn = connect(db or default_db_path())
-    options = IndexOptions(
-        max_commits=max_commits or None,
-        revisions=rev or ["HEAD"],
-        first_parent=first_parent,
-        rebuild=rebuild,
-    )
+    """Index a repository's history (incremental and resumable).
+
+    Given a URL, the chosen branches are downloaded into a managed copy first; running
+    the command again fetches new commits.
+    """
+    db_path = db or default_db_path()
+    conn = connect(db_path)
+    revisions = rev or ["HEAD"]
 
     def progress(done: int, total: int, msg: str) -> None:
         typer.echo(f"\r[{done}/{total}] {msg}", nl=False, err=True)
 
+    target = path
+    if looks_like_url(path):
+        try:
+            info = remotes.preview(conn, path, check_size=False)
+            branches = [r.removeprefix("refs/heads/") for r in rev or []] or [
+                info["default_branch"] or info["branches"][0]["name"]
+            ]
+            rid, plan = remotes.import_remote(
+                conn,
+                path,
+                branches,
+                clones_root(db_path),
+                default_branch=info["default_branch"],
+                max_commits=max_commits or None,
+            )
+            remotes.run_fetch(
+                get_repo(conn, rid).path,
+                plan,
+                lambda pct, msg: typer.echo(f"\r{msg:<60}", nl=False, err=True),
+            )
+            typer.echo("", err=True)
+        except (RemoteError, BadRequest) as exc:
+            _fail(exc)
+        target = get_repo(conn, rid).path
+        revisions = [f"refs/heads/{b}" for b in plan.branches]
+    options = IndexOptions(
+        max_commits=max_commits or None,
+        revisions=revisions,
+        first_parent=first_parent,
+        rebuild=rebuild,
+    )
+
     try:
-        stats = index_repository(conn, path, options, progress)
+        stats = index_repository(conn, target, options, progress)
     except (NotARepositoryError, GitError) as exc:
         _fail(exc)
     except IndexCancelled as exc:
@@ -144,7 +196,7 @@ def repos(db: DbOpt = None, as_json: JsonOpt = False) -> None:
 
 @app.command()
 def commits(
-    repo: RepoOpt = Path("."),
+    repo: RepoOpt = ".",
     limit: int = 20,
     path: Annotated[str | None, typer.Option(help="Only commits touching this path.")] = None,
     db: DbOpt = None,
@@ -161,11 +213,31 @@ def commits(
     _out(data, as_json, text)
 
 
+@app.command("branches")
+def branches_cmd(url: str, db: DbOpt = None, as_json: JsonOpt = False) -> None:
+    """List a remote repository's branches without downloading its history."""
+    conn = connect(db or default_db_path())
+    try:
+        data = remotes.preview(conn, url)
+    except RemoteError as exc:
+        _fail(exc)
+    lines = [f"{data['name']}  {data['web_url'] or data['url']}"]
+    if data["size_kb"] is not None:
+        kb = data["size_kb"]
+        lines.append(f"size: {kb / 1024:.1f} MB" if kb >= 1024 else f"size: {kb} KB")
+    for b in data["branches"]:
+        mark = "  (default)" if b["name"] == data["default_branch"] else ""
+        lines.append(f"  {b['sha'][:12]}  {b['name']}{mark}")
+    for e in data["existing"]:
+        lines.append(f"already imported as repository {e['id']} ({e['path']})")
+    _out(data, as_json, "\n".join(lines))
+
+
 @app.command("history")
 def symbol_history(
     symbol: Annotated[str, typer.Argument(help="Qualified, local or bare symbol name.")],
     rev: Annotated[str | None, typer.Option("--rev", help="Revision (default HEAD).")] = None,
-    repo: RepoOpt = Path("."),
+    repo: RepoOpt = ".",
     db: DbOpt = None,
     as_json: JsonOpt = False,
 ) -> None:
@@ -210,7 +282,7 @@ def search_cmd(
     query: str,
     rev: Annotated[str | None, typer.Option("--rev")] = None,
     limit: int = 10,
-    repo: RepoOpt = Path("."),
+    repo: RepoOpt = ".",
     db: DbOpt = None,
     as_json: JsonOpt = False,
 ) -> None:
@@ -240,7 +312,7 @@ def ask(
         bool, typer.Option(help="Approve sending evidence excerpts to OpenAI.")
     ] = False,
     env_file: EnvFileOpt = None,
-    repo: RepoOpt = Path("."),
+    repo: RepoOpt = ".",
     db: DbOpt = None,
     as_json: JsonOpt = False,
 ) -> None:
@@ -281,7 +353,7 @@ def compare(
     base: str,
     head: str,
     path: Annotated[str | None, typer.Option(help="Limit to a path prefix.")] = None,
-    repo: RepoOpt = Path("."),
+    repo: RepoOpt = ".",
     db: DbOpt = None,
     as_json: JsonOpt = False,
 ) -> None:
@@ -314,7 +386,7 @@ def export_cmd(
     rev: Annotated[str | None, typer.Option("--rev")] = None,
     fmt: Annotated[str, typer.Option("--format", help="markdown or json")] = "markdown",
     out: Annotated[Path | None, typer.Option("--out", "-o")] = None,
-    repo: RepoOpt = Path("."),
+    repo: RepoOpt = ".",
     db: DbOpt = None,
 ) -> None:
     """Export a portable dossier (Markdown or JSON) with pinned evidence."""

@@ -193,3 +193,21 @@ def test_deleting_a_downloaded_repository_removes_its_clone(remote, tmp_path):
     local = client.post("/api/repositories/import", json={"path": str(rb.path)}).json()
     gone = client.delete(f"/api/repositories/{local['repository']['id']}").json()
     assert not gone["removed_clone"] and rb.path.exists()
+
+
+def test_cli_indexes_a_url_and_accepts_it_as_repo(remote, tmp_path):
+    from typer.testing import CliRunner
+
+    from archaeon.cli import app as cli_app
+
+    _rb, url, _extra = remote
+    db = str(tmp_path / "cli.sqlite3")
+    runner = CliRunner()
+    listed = runner.invoke(cli_app, ["branches", url, "--db", db])
+    assert listed.exit_code == 0, listed.output
+    assert "main  (default)" in listed.output and "feature/extra" in listed.output
+    out = runner.invoke(cli_app, ["index", url, "--rev", "feature/extra", "--db", db])
+    assert out.exit_code == 0, out.output
+    assert "3 commits indexed" in out.output
+    commits = runner.invoke(cli_app, ["commits", "-r", url, "--db", db])
+    assert commits.exit_code == 0 and "Add extra" in commits.output
