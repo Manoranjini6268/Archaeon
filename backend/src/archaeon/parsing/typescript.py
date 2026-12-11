@@ -98,6 +98,11 @@ class TypeScriptExtractor:
                 target = _dotted(current.child_by_field_name(field), self.source)
                 if target:
                     self._ref(cur_scope, target, "call", current)
+            elif ctype in ("jsx_opening_element", "jsx_self_closing_element"):
+                # <Card /> or <Auth.Provider>: components start with a capital letter.
+                target = _dotted(current.child_by_field_name("name"), self.source)
+                if target and target[0].isupper():
+                    self._ref(cur_scope, target, "call", current)
             stack.extend((c, c, cur_scope, cur_class, cur_fn) for c in reversed(current.children))
 
     def _maybe_symbol(

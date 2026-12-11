@@ -211,7 +211,7 @@ class _Resolver:
                 if name is None and alias:
                     out[alias] = (mod_path, None, module)
                 elif name:
-                    out[alias or name] = (mod_path, None if name == "default" else name, module)
+                    out[alias or name] = (mod_path, name, module)
         return out
 
     def module_edges(self, path: str, blob: str, lang: str) -> list[Edge]:
@@ -282,6 +282,8 @@ class _Resolver:
         if mod_path is None:
             return None, f"external: {label}"
         remaining = parts[1:]
+        if sym_name == "default":
+            sym_name = self.default_export(mod_path, head)
         if sym_name:
             remaining = [sym_name, *remaining]
         target_syms = self.symbols.get(mod_path, {})
@@ -292,6 +294,22 @@ class _Resolver:
         if not remaining:
             return f"m:{mod_path}", None
         return None, f"not found in {mod_path}"
+
+    def default_export(self, mod_path: str, local: str) -> str | None:
+        """Best guess at the symbol a default import binds to.
+
+        Default exports are not recorded, so prefer a top-level symbol named like the
+        importing binding or the file (Card.jsx -> Card), else the file's only one.
+        """
+        syms = self.symbols.get(mod_path, {})
+        stem = posixpath.basename(mod_path).split(".")[0]
+        if stem == "index":
+            stem = posixpath.basename(posixpath.dirname(mod_path))
+        for cand in (local, stem):
+            if cand in syms:
+                return cand
+        top = [name for name in syms if "." not in name]
+        return top[0] if len(top) == 1 else None
 
 
 _GRAPH_CACHE: dict[tuple[str, int, str], RevisionGraph] = {}

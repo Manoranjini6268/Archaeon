@@ -47,6 +47,12 @@ def test_javascript_repository_symbols_and_imports(repo_builder, tmp_path):
         targets[e["target"]].get("qualified_name") == "server/utils/price:total" for e in calls
     ), g["edges"]
 
+    app = symbols["client/src/App:App"]
+    g = graph.neighborhood(conn, rid, sha, str(app["version_id"]), depth=1)
+    names = {n["id"]: n.get("qualified_name") for n in g["nodes"]}
+    rendered = [e for e in g["edges"] if e["type"] == "calls" and e["resolved"]]
+    assert any(names[e["target"]] == "client/src/components/Card:Card" for e in rendered)
+
     overview = graph.neighborhood(conn, rid, sha, None)
     imports = {(e["source"], e["target"]) for e in overview["edges"] if e["type"] == "imports"}
     assert ("m:server/controllers/booking.js", "m:server/utils/price.js") in imports

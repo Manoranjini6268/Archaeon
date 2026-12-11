@@ -174,3 +174,18 @@ schema.methods.match = async function (p) { return compare(p); };
     assert syms["getHotels"].kind == "function"
     refs = {(r.scope, r.target) for r in result.refs}
     assert ("getHotels", "Hotel.find") in refs
+
+
+def test_jsx_components_are_references():
+    src = b"""
+const Page = () => (
+  <Layout>
+    <Ctx.Provider value={1}><Card title="x" /></Ctx.Provider>
+    <div><span /></div>
+  </Layout>
+);
+"""
+    result = parse("javascript", src)
+    targets = {(r.scope, r.target) for r in result.refs}
+    assert {("Page", "Layout"), ("Page", "Card"), ("Page", "Ctx.Provider")} <= targets
+    assert not any(t in ("div", "span") for _, t in targets)
