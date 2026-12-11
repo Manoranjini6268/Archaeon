@@ -47,6 +47,16 @@ def test_javascript_repository_symbols_and_imports(repo_builder, tmp_path):
         "server/app.js",
         'const log = require("./middleware/log");\nfunction start(app) { app.use(log); }\n',
     )
+    rb.write(
+        "server/models/Hotel.js",
+        'const mongoose = require("mongoose");\n'
+        'module.exports = mongoose.model("Hotel", new mongoose.Schema({}));\n',
+    )
+    rb.write(
+        "server/controllers/hotel.js",
+        'const Hotel = require("../models/Hotel");\n'
+        "exports.list = async (req, res) => { res.json(await Hotel.find()); };\n",
+    )
     rb.write("client/dist/app.min.js", "function ignored(){}\n")
     sha = rb.commit("Add booking app")
 
@@ -97,6 +107,14 @@ def test_javascript_repository_symbols_and_imports(repo_builder, tmp_path):
     assert ("calls", "client/src/pages/About:default") in router
     assert ("calls", "client/src/api:api.list") in router
     assert ("uses", "server/middleware/log:default") in linked("server/app:start")
+
+    # Members of a required module that are not symbols still link to the module;
+    # parameters such as res add no edge.
+    list_id = str(symbols["server/controllers/hotel:list"]["version_id"])
+    g = graph.neighborhood(conn, rid, sha, list_id, depth=1)
+    calls = {(e["target"], e["resolved"]) for e in g["edges"] if e["type"] == "calls"}
+    assert ("m:server/models/Hotel.js", True) in calls, g["edges"]
+    assert not any("res.json" in e["target"] for e in g["edges"])
 
     overview = graph.neighborhood(conn, rid, sha, None)
     imports = {(e["source"], e["target"]) for e in overview["edges"] if e["type"] == "imports"}

@@ -67,6 +67,34 @@ TS_GLOBALS = frozenset(
         "Buffer",
         "__dirname",
         "__filename",
+        "URL",
+        "URLSearchParams",
+        "FormData",
+        "Headers",
+        "Request",
+        "Response",
+        "AbortController",
+        "Blob",
+        "File",
+        "FileReader",
+        "TextEncoder",
+        "TextDecoder",
+        "Intl",
+        "localStorage",
+        "sessionStorage",
+        "navigator",
+        "location",
+        "history",
+        "alert",
+        "confirm",
+        "prompt",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+        "queueMicrotask",
+        "atob",
+        "btoa",
+        "isNaN",
+        "isFinite",
     ]
 )
 # Tried in order when an import omits the extension: ./a -> ./a.ts, ./a.js, ...
@@ -282,8 +310,13 @@ class _Resolver:
         if mod_path is None:
             return None, f"external: {label}"
         remaining = parts[1:]
+        # Bound to the whole module (require, namespace or an unmatched default import):
+        # a member that is not a symbol still depends on that module, e.g. Hotel.find
+        # on a Mongoose model or axios.get on a configured instance.
+        whole_module = sym_name is None
         if sym_name == "default":
             sym_name = self.default_export(mod_path, head)
+            whole_module = sym_name is None
         if sym_name:
             remaining = [sym_name, *remaining]
         target_syms = self.symbols.get(mod_path, {})
@@ -295,6 +328,8 @@ class _Resolver:
             if lang != "python" and sym_name is None and "default" in target_syms:
                 # const handler = require("./handler"); handler(req, res)
                 return f"v:{target_syms['default']['version_id']}", None
+            return f"m:{mod_path}", None
+        if whole_module and lang != "python":
             return f"m:{mod_path}", None
         return None, f"not found in {mod_path}"
 
