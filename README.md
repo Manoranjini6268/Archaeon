@@ -165,11 +165,15 @@ CI runs the evaluation and uploads the report.
 - JavaScript: functions, arrow-function components, classes, methods (including
   arrow-function class fields) and functions assigned at module level are symbols:
   `exports.name = …`, `module.exports = function name`, `app.use = function` and
-  `Foo.prototype.bar = function`. Anonymous callbacks (such as inline Express route
-  handlers) and object literals (such as Mongoose schema definitions) are not.
-  Rendering `<Card />` links to `Card`, passing a known function by name
-  (`router.get("/", getHotels)`) is a "uses" link, and default exports are matched by
-  name, so `import Card from "./Card"` links to `Card` when the file defines it.
+  `Foo.prototype.bar = function`. Functions in a module-level object literal are named
+  after the object (`const api = { get() {} }` gives `api.get`; members of
+  `module.exports = {…}` keep their own names). An anonymous default export
+  (`export default () => …`, `module.exports = function () {…}`) is the symbol
+  `default`, which keeps its history when the file is renamed. Inline callbacks (such
+  as `router.get("/", (req, res) => …)`) and objects nested inside functions are not
+  symbols. Rendering `<Card />` links to `Card`, passing a known function by name
+  (`router.get("/", getHotels)`) is a "uses" link, and `import Card from "./Card"`
+  links to that file's default export, or to `Card` when the file defines it.
 - Pull-request evidence is GitHub-only and requires network access when enabled.
 - Only Python, TypeScript/TSX and JavaScript/JSX (`.js`, `.jsx`, `.mjs`, `.cjs`) are
   parsed; other files appear in history and search but have no symbols.
