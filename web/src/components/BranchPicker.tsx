@@ -68,7 +68,7 @@ export function BranchPicker({ repo, value, onChange }: { repo: number; value: s
                   onChange={(e) => setFilter(e.target.value)}
                   style={{ flex: 1, minWidth: 160 }}
                 />
-                <button type="button" onClick={() => onChange(list.filter((b) => b.kind === "branch").map((b) => b.ref))}>All local</button>
+                <button type="button" onClick={() => onChange(list.filter((b) => b.kind === "branch").map((b) => b.ref))}>{branches.data?.remote ? "All" : "All local"}</button>
                 <button type="button" onClick={() => onChange([])}>None</button>
                 {hasRemote && (
                   <label className="check small">
