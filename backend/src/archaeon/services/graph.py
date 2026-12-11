@@ -349,7 +349,8 @@ class _Resolver:
         for cand in (local, stem):
             if cand in syms:
                 return cand
-        top = [name for name in syms if "." not in name]
+        # A route registration (GET /hotels) is never what a module exports.
+        top = [name for name, sym in syms.items() if "." not in name and sym["kind"] != "route"]
         return top[0] if len(top) == 1 else None
 
 

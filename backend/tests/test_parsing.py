@@ -306,3 +306,47 @@ def test_typescript_parameters_are_local_too():
     src = b"function f(this: X, a?: Cb, { b }: T = {}) { a(); b(); g(); }"
     refs = {r.target for r in parse("typescript", src).refs}
     assert refs == {"g"}
+
+
+def test_javascript_route_registrations_are_symbols():
+    src = b"""
+const express = require("express");
+const axios = require("axios");
+const { getHotels, createHotel } = require("./controllers/hotel");
+const { protect } = require("./middleware/auth");
+const app = express();
+const router = express.Router();
+app.use(express.json());
+app.get("port");
+app.use("/api/hotels", router);
+router.get("/", getHotels);
+router.post(`/`, protect, createHotel);
+router.get("/:id", async (req, res) => {
+  const hotel = await Hotel.findById(req.params.id);
+  res.json(hotel);
+});
+router.route("/x").get(getHotels).delete(protect, (req, res) => res.send("ok"));
+axios.get("/api/hotels", config);
+router.get("/", getHotels);
+function setup(api) { api.get("/inner", getHotels); }
+"""
+    result = parse("javascript", src)
+    routes = {s.local_name: s for s in result.symbols if s.kind == "route"}
+    assert list(routes) == [
+        "USE /api/hotels",
+        "GET /",
+        "POST /",
+        "GET /:id",
+        "GET|DELETE /x",
+        "GET / (2)",
+    ]
+    assert routes["GET /:id"].signature == 'router.get("/:id", async (req, res) =>'
+    assert (routes["GET /:id"].start_line, routes["GET /:id"].end_line) == (13, 16)
+    refs = {(r.scope, r.kind, r.target) for r in result.refs}
+    assert ("POST /", "uses", "protect") in refs
+    assert ("POST /", "uses", "createHotel") in refs
+    assert ("GET /:id", "call", "Hotel.findById") in refs
+    assert ("GET|DELETE /x", "uses", "getHotels") in refs
+    # Handler parameters and the router itself are not dependencies.
+    assert not any(t.startswith(("req.", "res.", "router.")) for _, _, t in refs)
+    assert "setup" in {s.local_name for s in result.symbols}
