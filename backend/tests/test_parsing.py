@@ -189,3 +189,9 @@ const Page = () => (
     targets = {(r.scope, r.target) for r in result.refs}
     assert {("Page", "Layout"), ("Page", "Card"), ("Page", "Ctx.Provider")} <= targets
     assert not any(t in ("div", "span") for _, t in targets)
+
+
+def test_expression_bodied_arrow_functions_keep_their_references():
+    result = parse("javascript", b"const App = () => <Card />;\nconst run = () => go(1);\n")
+    refs = {(r.scope, r.target) for r in result.refs}
+    assert {("App", "Card"), ("run", "go")} <= refs

@@ -195,9 +195,10 @@ class TypeScriptExtractor:
         if body is None:
             return []
         is_class = kind == "class"
-        return [
-            (c, c, local, local if is_class else class_scope, not is_class) for c in body.children
-        ]
+        # An arrow function's body can be a bare expression (() => <Card />, () => f(x));
+        # visit that expression itself, not only its children.
+        inner = body.children if body.type in ("statement_block", "class_body") else [body]
+        return [(c, c, local, local if is_class else class_scope, not is_class) for c in inner]
 
     def _decorator(self, node: Node, scope: str | None) -> None:
         for expr in node.named_children:
