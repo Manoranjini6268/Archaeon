@@ -48,7 +48,11 @@ export function JobProgress({ jobId }: { jobId: number }) {
         <div style={{ width: `${j.status === "done" ? 100 : pct}%` }} />
       </div>
       <div className="small muted">
-        {j.status === "done" && !j.total ? "Already up to date" : `${j.done} / ${j.total || "?"} commits`}
+        {j.status === "done" && !j.total
+          ? "Already up to date"
+          : j.message?.startsWith("download")
+            ? `${pct}% downloaded`
+            : `${j.done} / ${j.total || "?"} commits`}
       </div>
     </div>
   );
@@ -109,6 +113,7 @@ export function Settings() {
   if (ov.error) return <ErrorBox error={ov.error} />;
   const langs = s.languages ?? LANGS;
   const noBranch = revisions.length === 0;
+  const managed = ov.data?.repository.managed ?? false;
 
   return (
     <div className="grid" style={{ maxWidth: 900 }}>
@@ -146,7 +151,7 @@ export function Settings() {
         </label>
         <div className="row">
           <button onClick={() => save.mutate()} disabled={save.isPending || noBranch}>Save settings</button>
-          <button className="primary" onClick={() => index.mutate(false)} disabled={index.isPending || noBranch}>Index new commits</button>
+          <button className="primary" onClick={() => index.mutate(false)} disabled={index.isPending || noBranch}>{managed ? "Fetch and index new commits" : "Index new commits"}</button>
           <button onClick={() => index.mutate(true)} disabled={index.isPending || noBranch}>Rebuild index</button>
           {save.isSuccess && <span className="muted small">Saved.</span>}
         </div>

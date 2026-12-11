@@ -77,6 +77,16 @@ export function App() {
     settings: <Settings />,
   };
 
+  // The import form sits on the dashboard; bring it into view and focus it.
+  const showImportForm = () => {
+    app.navigate({ view: "dashboard" });
+    window.setTimeout(() => {
+      const form = document.getElementById("import");
+      form?.scrollIntoView({ behavior: "smooth", block: "center" });
+      form?.querySelector("input")?.focus({ preventScroll: true });
+    }, 150);
+  };
+
   return (
     <div className="shell">
       <header className="topbar">
@@ -89,7 +99,11 @@ export function App() {
         <select
           aria-label="Repository"
           value={app.repo ?? ""}
-          onChange={(e) => app.navigate({ repo: e.target.value ? Number(e.target.value) : null, rev: null, symbol: null })}
+          onChange={(e) =>
+            e.target.value === "add"
+              ? showImportForm()
+              : app.navigate({ repo: e.target.value ? Number(e.target.value) : null, rev: null, symbol: null })
+          }
         >
           {!repos.data?.length && <option value="">No repositories</option>}
           {repos.data?.map((r) => (
@@ -97,6 +111,7 @@ export function App() {
               {r.name}
             </option>
           ))}
+          <option value="add">+ Add repository…</option>
         </select>
         {app.repo !== null && <RevisionPicker repo={app.repo} value={app.rev} onChange={(rev) => app.navigate({ rev })} />}
         <span className="spacer" />

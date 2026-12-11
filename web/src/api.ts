@@ -17,6 +17,21 @@ export interface Repository {
   settings: RepoSettings;
   commit_count?: number;
   boundary_count?: number;
+  /** Set when the repository was imported from a URL into a managed copy. */
+  source_url?: string | null;
+  managed?: boolean;
+}
+
+export interface RemotePreview {
+  url: string;
+  web_url: string | null;
+  name: string;
+  host: string;
+  default_branch: string | null;
+  branches: { name: string; sha: string }[];
+  size_kb: number | null;
+  large: boolean;
+  existing: { id: number; name: string; path: string; managed: boolean }[];
 }
 
 export interface RepoSettings {
@@ -287,8 +302,12 @@ export const api = {
     request<{ repository: Repository; job_id: number | null }>("POST", "/api/repositories/import", { path, index, max_commits }),
   modelStatus: () => request<{ provider: string; configured: boolean; default_model: string; key_source: string | null }>("GET", "/api/model"),
   overview: (rid: number) => request<Overview>("GET", `/api/repositories/${rid}`),
-  branches: (rid: number) => request<{ head: string | null; branches: Branch[] }>("GET", `/api/repositories/${rid}/branches`),
-  deleteRepo: (rid: number) => request<{ deleted: number }>("DELETE", `/api/repositories/${rid}`),
+  branches: (rid: number) =>
+    request<{ head: string | null; branches: Branch[]; remote?: boolean; warning?: string | null }>("GET", `/api/repositories/${rid}/branches`),
+  remoteBranches: (url: string) => request<RemotePreview>("POST", "/api/remote/branches", { url }),
+  importUrl: (body: { url: string; branches: string[]; default_branch: string | null; max_commits: number }) =>
+    request<{ repository: Repository; job_id: number | null }>("POST", "/api/repositories/import-url", body),
+  deleteRepo: (rid: number) => request<{ deleted: number; removed_clone?: boolean }>("DELETE", `/api/repositories/${rid}`),
   updateSettings: (rid: number, s: RepoSettings) => request<Repository>("PATCH", `/api/repositories/${rid}/settings`, s),
   index: (rid: number, body?: Record<string, unknown>) => request<{ job_id: number }>("POST", `/api/repositories/${rid}/index`, body),
   job: (id: number) => request<Job>("GET", `/api/jobs/${id}`),
