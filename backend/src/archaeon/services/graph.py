@@ -292,16 +292,22 @@ class _Resolver:
             if cand in target_syms:
                 return f"v:{target_syms[cand]['version_id']}", None
         if not remaining:
+            if lang != "python" and sym_name is None and "default" in target_syms:
+                # const handler = require("./handler"); handler(req, res)
+                return f"v:{target_syms['default']['version_id']}", None
             return f"m:{mod_path}", None
         return None, f"not found in {mod_path}"
 
     def default_export(self, mod_path: str, local: str) -> str | None:
         """Best guess at the symbol a default import binds to.
 
-        Default exports are not recorded, so prefer a top-level symbol named like the
-        importing binding or the file (Card.jsx -> Card), else the file's only one.
+        An anonymous default export is the symbol "default". Otherwise prefer a top-level
+        symbol named like the importing binding or the file (Card.jsx -> Card), else the
+        file's only one.
         """
         syms = self.symbols.get(mod_path, {})
+        if "default" in syms:
+            return "default"
         stem = posixpath.basename(mod_path).split(".")[0]
         if stem == "index":
             stem = posixpath.basename(posixpath.dirname(mod_path))

@@ -32,6 +32,21 @@ def test_javascript_repository_symbols_and_imports(repo_builder, tmp_path):
         'router.post("/", limit, book);\n'
         "module.exports = router;\n",
     )
+    rb.write("client/src/pages/About.jsx", "export default () => <Card />;\n")
+    rb.write(
+        "client/src/api.js",
+        'export const api = { list() { return fetch("/x"); }, save: (d) => post(d) };\n',
+    )
+    rb.write(
+        "client/src/Router.jsx",
+        'import About from "./pages/About";\nimport { api } from "./api";\n'
+        "export function Router() { api.list(); return <About />; }\n",
+    )
+    rb.write("server/middleware/log.js", "module.exports = (req, res, next) => next();\n")
+    rb.write(
+        "server/app.js",
+        'const log = require("./middleware/log");\nfunction start(app) { app.use(log); }\n',
+    )
     rb.write("client/dist/app.min.js", "function ignored(){}\n")
     sha = rb.commit("Add booking app")
 
@@ -71,6 +86,17 @@ def test_javascript_repository_symbols_and_imports(repo_builder, tmp_path):
     assert [e["evidence"]["path"] for e in users] == ["server/routes/bookings.js"], g["edges"]
     full = graph.neighborhood(conn, rid, sha, None)
     assert not any(e["target"] == "u:limit" for e in full["edges"])
+
+    def linked(qname):
+        g = graph.neighborhood(conn, rid, sha, str(symbols[qname]["version_id"]), depth=1)
+        names = {n["id"]: n.get("qualified_name") for n in g["nodes"]}
+        return {(e["type"], names.get(e["target"])) for e in g["edges"] if e["resolved"]}
+
+    assert {"client/src/pages/About:default", "client/src/api:api.list"} <= set(symbols)
+    router = linked("client/src/Router:Router")
+    assert ("calls", "client/src/pages/About:default") in router
+    assert ("calls", "client/src/api:api.list") in router
+    assert ("uses", "server/middleware/log:default") in linked("server/app:start")
 
     overview = graph.neighborhood(conn, rid, sha, None)
     imports = {(e["source"], e["target"]) for e in overview["edges"] if e["type"] == "imports"}
