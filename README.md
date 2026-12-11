@@ -173,7 +173,10 @@ CI runs the evaluation and uploads the report.
   as `router.get("/", (req, res) => …)`) and objects nested inside functions are not
   symbols. Rendering `<Card />` links to `Card`, passing a known function by name
   (`router.get("/", getHotels)`) is a "uses" link, and `import Card from "./Card"`
-  links to that file's default export, or to `Card` when the file defines it.
+  links to that file's default export, or to `Card` when the file defines it. Calls
+  through parameters and local variables (`setData()`, `e.preventDefault()`,
+  `res.json()`) are not dependencies, and a call on an imported module that is not one
+  of its symbols (`Hotel.find()` on a Mongoose model) links to that module's file.
 - Pull-request evidence is GitHub-only and requires network access when enabled.
 - Only Python, TypeScript/TSX and JavaScript/JSX (`.js`, `.jsx`, `.mjs`, `.cjs`) are
   parsed; other files appear in history and search but have no symbols.
