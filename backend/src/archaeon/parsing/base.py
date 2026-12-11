@@ -45,7 +45,7 @@ class ImportDef:
 class RefDef:
     scope: str | None
     target: str
-    kind: str  # call | inherits | decorates
+    kind: str  # call | inherits | decorates | uses
     line: int
     start_col: int
     end_line: int

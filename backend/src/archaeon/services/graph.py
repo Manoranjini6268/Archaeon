@@ -355,7 +355,9 @@ def build_graph(conn: sqlite3.Connection, rid: int, sha: str) -> RevisionGraph:
                 else f"m:{path}"
             )
             node, reason = r.resolve_ref(path, lang, scope, target, binds)
-            if reason == "builtin":
+            if reason == "builtin" or (node is None and kind == "uses"):
+                # A value passed as an argument is only worth an edge when it is a
+                # known function or module; local variables would just add noise.
                 continue
             if node is None:
                 graph.edges.append(

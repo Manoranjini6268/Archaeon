@@ -99,6 +99,11 @@ class TypeScriptExtractor:
                 target = _dotted(current.child_by_field_name(field), self.source)
                 if target:
                     self._ref(cur_scope, target, "call", current)
+                # Functions passed by name, e.g. router.get("/", getHotels) or app.use(auth).
+                args = current.child_by_field_name("arguments")
+                for arg in args.named_children if args is not None else ():
+                    if arg.type == "identifier":
+                        self._ref(cur_scope, text(arg, self.source), "uses", arg)
             elif ctype in ("jsx_opening_element", "jsx_self_closing_element"):
                 # <Card /> or <Auth.Provider>: components start with a capital letter.
                 target = _dotted(current.child_by_field_name("name"), self.source)

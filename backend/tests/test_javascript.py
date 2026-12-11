@@ -24,6 +24,14 @@ def test_javascript_repository_symbols_and_imports(repo_builder, tmp_path):
         "client/src/App.jsx",
         'import Card from "./components/Card";\nconst App = () => <Card />;\nexport default App;\n',
     )
+    rb.write(
+        "server/routes/bookings.js",
+        'const express = require("express");\n'
+        'const { book } = require("../controllers/booking");\n'
+        "const router = express.Router();\n"
+        'router.post("/", limit, book);\n'
+        "module.exports = router;\n",
+    )
     rb.write("client/dist/app.min.js", "function ignored(){}\n")
     sha = rb.commit("Add booking app")
 
@@ -52,6 +60,17 @@ def test_javascript_repository_symbols_and_imports(repo_builder, tmp_path):
     names = {n["id"]: n.get("qualified_name") for n in g["nodes"]}
     rendered = [e for e in g["edges"] if e["type"] == "calls" and e["resolved"]]
     assert any(names[e["target"]] == "client/src/components/Card:Card" for e in rendered)
+
+    # The route passes the controller by name; the unknown "limit" adds no edge.
+    g = graph.neighborhood(conn, rid, sha, str(book["version_id"]), depth=1)
+    users = [
+        e
+        for e in g["edges"]
+        if e["type"] == "uses" and e["target"].endswith(str(book["version_id"]))
+    ]
+    assert [e["evidence"]["path"] for e in users] == ["server/routes/bookings.js"], g["edges"]
+    full = graph.neighborhood(conn, rid, sha, None)
+    assert not any(e["target"] == "u:limit" for e in full["edges"])
 
     overview = graph.neighborhood(conn, rid, sha, None)
     imports = {(e["source"], e["target"]) for e in overview["edges"] if e["type"] == "imports"}
