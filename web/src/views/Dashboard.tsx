@@ -1,49 +1,9 @@
-import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
 import { useApp } from "../state";
 import { Badge, Empty, ErrorBox, Loading, when } from "../components/common";
 import { JobProgress } from "./Settings";
-
-function ImportForm() {
-  const qc = useQueryClient();
-  const app = useApp();
-  const [path, setPath] = useState("");
-  const [maxCommits, setMaxCommits] = useState(500);
-  const imp = useMutation({
-    mutationFn: () => api.importRepo(path.trim(), true, maxCommits),
-    onSuccess: (res) => {
-      qc.invalidateQueries({ queryKey: ["repositories"] });
-      app.navigate({ repo: res.repository.id, view: "dashboard", rev: null, symbol: null });
-      setPath("");
-    },
-  });
-  return (
-    <form
-      className="panel"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (path.trim()) imp.mutate();
-      }}
-    >
-      <h2>Import a local repository</h2>
-      <p className="muted small">
-        Archaeon reads the repository with Git and never changes it, runs its hooks or fetches anything. Indexing runs in the background.
-      </p>
-      <div className="row">
-        <input style={{ flex: 1, minWidth: 260 }} placeholder="C:\path\to\repository or /path/to/repository" value={path} onChange={(e) => setPath(e.target.value)} aria-label="Repository path" />
-        <label className="check small">
-          Commits
-          <input type="number" min={1} max={20000} value={maxCommits} onChange={(e) => setMaxCommits(Number(e.target.value))} style={{ width: 90 }} />
-        </label>
-        <button className="primary" disabled={!path.trim() || imp.isPending}>
-          {imp.isPending ? "Importing…" : "Import and index"}
-        </button>
-      </div>
-      <ErrorBox error={imp.error} />
-    </form>
-  );
-}
+import { ImportForm } from "../components/ImportForm";
 
 function Stat({ value, label }: { value: React.ReactNode; label: string }) {
   return (
@@ -67,7 +27,7 @@ export function Dashboard() {
     return (
       <div className="grid">
         <h1>Welcome to Archaeon</h1>
-        <p className="muted">Import a local Git repository to reconstruct its history: symbols, lineage across renames and moves, dependencies and the evidence behind changes.</p>
+        <p className="muted">Add a Git repository, from a local folder or a URL, to reconstruct its history: symbols, lineage across renames and moves, dependencies and the evidence behind changes.</p>
         <ImportForm />
       </div>
     );
@@ -82,11 +42,20 @@ export function Dashboard() {
     <div className="grid">
       <div className="row">
         <h1 style={{ margin: 0 }}>{o.repository.name}</h1>
-        <span className="muted mono small">{o.repository.path}</span>
-        {o.repository.origin && <span className="muted small">origin: {o.repository.origin}</span>}
+        {o.repository.managed ? (
+          <>
+            <Badge kind="kind">downloaded copy</Badge>
+            <span className="muted small mono">{o.repository.source_url}</span>
+          </>
+        ) : (
+          <>
+            <span className="muted mono small">{o.repository.path}</span>
+            {o.repository.origin && <span className="muted small">origin: {o.repository.origin}</span>}
+          </>
+        )}
       </div>
       {active && <JobProgress jobId={active.id} />}
-      {o.coverage_notes.length > 0 && (
+      {o.coverage_notes.length > 0 && !(active && o.commits.indexed === 0) && (
         <div className="notice">
           {o.coverage_notes.map((n) => (
             <div key={n}>{n}</div>

@@ -11,8 +11,9 @@ TypeScript/TSX are supported.
 ## Principles
 
 - **Read-only.** Archaeon reads the Git object store through the Git CLI with argument
-  arrays. It never checks out, never runs hooks, filters or fsmonitor, never fetches,
-  and never executes repository code.
+  arrays. It never checks out, never runs hooks, filters or fsmonitor, and never
+  executes repository code. Local folders are never fetched or changed; the network is
+  used only when you import a repository by URL.
 - **SHA is identity, the DAG is chronology.** Author timestamps are metadata, not order.
 - **Uncertainty is data.** Ambiguous lineage, unresolved imports, truncated history and
   undocumented motivations are surfaced, not hidden.
@@ -23,6 +24,7 @@ TypeScript/TSX are supported.
 
 | Area | What it does |
 |---|---|
+| Sources | Local folders read in place, or a URL: preview branches, download the chosen ones into a managed bare clone, fetch updates later |
 | Ingestion | Git DAG with generation numbers, refs, file changes, diff hunks; incremental, resumable, cancellable background jobs |
 | Symbols | Tree-sitter extraction of functions, classes, methods, interfaces and types; imports and references (calls, inheritance, decorators) |
 | Lineage | Staged matcher across commits and every merge parent with kind, score, confidence and ambiguity |
@@ -49,8 +51,8 @@ uv sync
 uv run archaeon serve            # http://127.0.0.1:8765
 ```
 
-Open the workbench, import a local repository path and indexing starts in the
-background. Everything can also be done from the CLI:
+Open the workbench, add a repository by local folder path or by URL, and indexing
+starts in the background. Everything can also be done from the CLI:
 
 ```bash
 uv run archaeon index /path/to/repo --max-commits 500
@@ -60,6 +62,33 @@ uv run archaeon search "cache poisoning" -r /path/to/repo
 uv run archaeon ask "Why was strict mode added to validate_token?" -r /path/to/repo
 uv run archaeon compare v1.0 HEAD -r /path/to/repo
 uv run archaeon export "Why was strict mode added?" -r /path/to/repo -o dossier.md
+```
+
+### Importing from a URL
+
+Paste an `https://` or SSH URL (or `github.com/owner/repo`) instead of a folder path:
+
+1. Archaeon lists the remote's branches with `git ls-remote`; nothing is downloaded yet.
+   GitHub repositories also report their size, and large ones are flagged.
+2. Pick the branches to index (the default branch is preselected).
+3. The chosen branches are downloaded with full history into a managed **bare** clone
+   under `clones/` next to the database (`~/.archaeon/clones/<host>/<owner>/<repo>.git`),
+   then indexed.
+
+Later index runs fetch first, so **Fetch and index new commits** in Index settings picks
+up new commits, and ticking another branch there downloads it. Removing the repository
+deletes its managed clone; local folders are never deleted.
+
+Safety: only `https://` and SSH are accepted (no plain `http://`, `file://` or `ext::`).
+Credentials are never accepted in the URL or stored: private repositories use the
+sign-in Git already has (Git Credential Manager or SSH keys), and Git is never allowed
+to prompt, so sign in once with `git ls-remote <url>` in a terminal if needed. Files are
+never checked out, submodules are not fetched and hooks never run.
+
+```bash
+uv run archaeon branches https://github.com/owner/repo
+uv run archaeon index https://github.com/owner/repo --rev main --rev develop
+uv run archaeon commits -r https://github.com/owner/repo   # -r accepts the URL too
 ```
 
 Every command accepts `--db` (default `~/.archaeon/archaeon.sqlite3` or `$ARCHAEON_DB`)
@@ -91,6 +120,7 @@ for higher rate limits. Responses are cached for seven days.
 | Variable | Purpose |
 |---|---|
 | `ARCHAEON_DB` | Index database path |
+| `ARCHAEON_CLONES` | Folder for repositories imported by URL (default `clones/` next to the database) |
 | `ARCHAEON_ALLOWED_ROOTS` | `os.pathsep`-separated directories the API may import repositories from |
 | `ARCHAEON_ALLOWED_HOSTS` | Extra `Host` header values accepted by the API (comma-separated) |
 | `ARCHAEON_WEB_DIST` | Serve the workbench from another build directory |

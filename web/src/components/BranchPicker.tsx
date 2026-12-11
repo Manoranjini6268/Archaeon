@@ -42,7 +42,7 @@ export function BranchPicker({ repo, value, onChange }: { repo: number; value: s
       <legend>Branches to index</legend>
       <label className="check">
         <input type="radio" name="branch-mode" checked={headOnly} onChange={() => onChange(HEAD)} />
-        Checked-out branch only
+        {branches.data?.remote ? "Default branch only" : "Checked-out branch only"}
         {branches.data?.head && <span className="muted small mono">({branches.data.head.replace(/^refs\/heads\//, "")})</span>}
       </label>
       <label className="check">
@@ -50,6 +50,10 @@ export function BranchPicker({ repo, value, onChange }: { repo: number; value: s
         Choose branches
       </label>
 
+      {branches.data?.remote && (
+        <div className="small muted">Branches are listed from the remote. Chosen branches that are not downloaded yet are fetched before indexing.</div>
+      )}
+      {branches.data?.warning && <div className="notice small">{branches.data.warning}</div>}
       {!headOnly && (
         <div className="branch-list">
           {branches.isLoading && <Loading />}
@@ -64,7 +68,7 @@ export function BranchPicker({ repo, value, onChange }: { repo: number; value: s
                   onChange={(e) => setFilter(e.target.value)}
                   style={{ flex: 1, minWidth: 160 }}
                 />
-                <button type="button" onClick={() => onChange(list.filter((b) => b.kind === "branch").map((b) => b.ref))}>All local</button>
+                <button type="button" onClick={() => onChange(list.filter((b) => b.kind === "branch").map((b) => b.ref))}>{branches.data?.remote ? "All" : "All local"}</button>
                 <button type="button" onClick={() => onChange([])}>None</button>
                 {hasRemote && (
                   <label className="check small">
@@ -79,7 +83,7 @@ export function BranchPicker({ repo, value, onChange }: { repo: number; value: s
                       <input type="checkbox" checked={selected.has(b.ref)} onChange={(e) => toggle(b.ref, e.target.checked)} />
                       <span className="mono">{b.name}</span>
                       <span className="muted small mono">{b.sha.slice(0, 10)}</span>
-                      {b.current && <Badge kind="kind">checked out</Badge>}
+                      {b.current && <Badge kind="kind">{branches.data?.remote ? "default" : "checked out"}</Badge>}
                       {b.kind === "remote" && <Badge>remote</Badge>}
                       {b.indexed ? <Badge kind="done">indexed</Badge> : <Badge kind="medium">new commits</Badge>}
                     </label>

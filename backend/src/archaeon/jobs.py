@@ -9,7 +9,9 @@ from dataclasses import asdict
 
 from archaeon.gitio import GitError
 from archaeon.indexing.ingest import IndexCancelled, IndexOptions, index_repository
+from archaeon.remote import RemoteError
 from archaeon.services.common import get_repo
+from archaeon.services.remotes import FetchPlan, run_fetch
 from archaeon.storage.db import Database, transaction, utcnow
 
 
@@ -31,7 +33,10 @@ class JobManager:
                 (utcnow(),),
             )
 
-    def submit(self, repository_id: int, options: IndexOptions) -> int:
+    def submit(
+        self, repository_id: int, options: IndexOptions, fetch: FetchPlan | None = None
+    ) -> int:
+        """Queue an index job; with ``fetch`` the branches are downloaded first."""
         conn = self.db.conn()
         repo = get_repo(conn, repository_id)
         with self._lock:
@@ -51,7 +56,9 @@ class JobManager:
             self._cancel[job_id] = event
             lock = self._repo_locks.setdefault(repository_id, threading.Lock())
             thread = threading.Thread(
-                target=self._run, args=(job_id, repo.path, options, event, lock), daemon=True
+                target=self._run,
+                args=(job_id, repo.path, options, event, lock, fetch),
+                daemon=True,
             )
             self._threads[job_id] = thread
             thread.start()
@@ -64,6 +71,7 @@ class JobManager:
         options: IndexOptions,
         cancel: threading.Event,
         lock: threading.Lock,
+        fetch: FetchPlan | None = None,
     ) -> None:
         conn = self.db.new_connection()
         # Status updates use their own connection so progress is visible while the
@@ -83,7 +91,27 @@ class JobManager:
         with lock:
             update(status="running", started_at=utcnow())
             try:
+                if fetch is not None:
+                    names = ", ".join(fetch.branches)
+                    update(done=0, total=100, message=f"downloading {names}")
+                    run_fetch(
+                        path,
+                        fetch,
+                        lambda pct, msg: update(done=pct, total=100, message=msg),
+                        cancel.is_set,
+                    )
+                    if cancel.is_set():
+                        raise IndexCancelled("cancelled during download")
                 stats = index_repository(conn, path, options, progress, cancel.is_set)
+            except RemoteError as exc:
+                if cancel.is_set():
+                    update(
+                        status="cancelled",
+                        message="cancelled during download",
+                        finished_at=utcnow(),
+                    )
+                else:
+                    update(status="failed", message=str(exc), finished_at=utcnow())
             except IndexCancelled as exc:
                 update(status="cancelled", message=str(exc), finished_at=utcnow())
             except (GitError, OSError, ValueError) as exc:

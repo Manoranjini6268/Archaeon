@@ -90,7 +90,15 @@ def fingerprint(root_commits: list[str]) -> str:
     return hashlib.sha256("\n".join(sorted(root_commits)).encode()).hexdigest()[:32]
 
 
-def register_repository(conn: sqlite3.Connection, repo: GitRepository) -> int:
+def register_repository(
+    conn: sqlite3.Connection,
+    repo: GitRepository,
+    *,
+    source_url: str | None = None,
+    name: str | None = None,
+) -> int:
+    """Insert or refresh a repository row. ``source_url``/``name`` are only set on insert
+    or when given, so re-registering a downloaded repository keeps its remote."""
     path = str(repo.path)
     roots = repo.root_commits() if _has_commits(repo) else []
     fp = fingerprint(roots)
@@ -101,21 +109,26 @@ def register_repository(conn: sqlite3.Connection, repo: GitRepository) -> int:
             cur = conn.execute(
                 """
                 INSERT INTO repositories(path, name, origin, fingerprint, is_shallow, head_ref,
-                                         created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                                         source_url, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     path,
-                    Path(path).name,
+                    name or Path(path).name,
                     repo.origin_url(),
                     fp,
                     int(repo.is_shallow()),
                     repo.head(),
+                    source_url,
                     now,
                     now,
                 ),
             )
             return int(cur.lastrowid or 0)
+        if source_url is not None:
+            conn.execute(
+                "UPDATE repositories SET source_url = ? WHERE id = ?", (source_url, row[0])
+            )
         conn.execute(
             """
             UPDATE repositories SET origin = ?, fingerprint = ?, is_shallow = ?, head_ref = ?,
