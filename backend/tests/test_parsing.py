@@ -264,3 +264,45 @@ let a = 1, b = { skipped() {} };
     assert syms["api.get"].name == "get" and syms["api.get"].kind == "function"
     refs = {(r.scope, r.target) for r in parse("javascript", src).refs}
     assert ("api.get", "f") in refs and ("default.data", "load") in refs
+
+
+def test_calls_through_parameters_and_local_variables_are_not_references():
+    src = b"""
+import { useState } from "react";
+const express = require("express");
+const Hotel = require("../models/Hotel");
+const router = express.Router();
+const api = { list() { return fetchAll(); } };
+const SearchBar = ({ onSearch, config: { cb } }, [first]) => {
+  const [data, setData] = useState({});
+  const submit = (e) => { e.preventDefault(); onSearch(data); cb(); first(); helper(data); };
+  try { run(); } catch (err) { err.log(); }
+  api.list(); setData({});
+  return <Card onClick={submit} />;
+};
+function fact(n) { return n ? fact(n - 1) : 1; }
+exports.getHotels = async (req, res) => { res.json(await Hotel.find()); };
+router.get("/", exports.getHotels);
+"""
+    refs = {(r.scope, r.target) for r in parse("javascript", src).refs}
+    assert {
+        ("SearchBar", "useState"),
+        ("SearchBar", "helper"),
+        ("SearchBar", "run"),
+        ("SearchBar", "api.list"),
+        ("SearchBar", "Card"),
+        ("fact", "fact"),
+        ("getHotels", "Hotel.find"),
+        (None, "express.Router"),
+        ("api.list", "fetchAll"),
+    } <= refs
+    targets = {t for _, t in refs}
+    for local in ("e.preventDefault", "onSearch", "cb", "first", "setData", "err.log"):
+        assert local not in targets, local
+    assert "res.json" not in targets and "router.get" not in targets
+
+
+def test_typescript_parameters_are_local_too():
+    src = b"function f(this: X, a?: Cb, { b }: T = {}) { a(); b(); g(); }"
+    refs = {r.target for r in parse("typescript", src).refs}
+    assert refs == {"g"}

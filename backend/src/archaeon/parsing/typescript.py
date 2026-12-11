@@ -64,13 +64,33 @@ class TypeScriptExtractor:
         # (mapped to the object's name, "" when members are named on their own).
         self._defaults: set[tuple[int, int, str]] = set()
         self._members: dict[tuple[int, int, str], str] = {}
+        # Names that are only local variables, so calls through them are not
+        # dependencies: per function symbol, and plain module-level variables.
+        self._locals: dict[str, set[str]] = {}
+        self._module_vars: set[str] = set()
 
     def run(self) -> ParseResult:
         tree = Parser(_TSX if self.tsx else _TS).parse(self.source)
         root = tree.root_node
         self.result.error_count = count_errors(root)
         self._visit(root, scope=None, class_scope=None, in_function=False)
+        self._drop_local_refs()
         return self.result
+
+    def _drop_local_refs(self) -> None:
+        """Remove calls through parameters and local variables (setX(), e.preventDefault())."""
+        keep_global = {s.local_name.split(".")[0] for s in self.result.symbols}
+        keep_global |= {i.alias or i.name for i in self.result.imports if i.alias or i.name}
+        module_locals = self._module_vars - keep_global
+        refs = []
+        for ref in self.result.refs:
+            head = ref.target.split(".")[0]
+            if ref.scope is not None and head in self._locals.get(ref.scope, ()):
+                continue
+            if head in module_locals:
+                continue
+            refs.append(ref)
+        self.result.refs = refs
 
     def _visit(self, node: Node, scope: str | None, class_scope: str | None, in_function: bool):
         stack: list[tuple[Node, Node, str | None, str | None, bool]] = [
@@ -101,6 +121,7 @@ class TypeScriptExtractor:
                 continue
             if ctype in _VARIABLE_DECLS and cur_scope is None and not cur_fn:
                 self._require(current)
+                self._note_module_vars(current)
                 declarators = [c for c in current.named_children if c.type == "variable_declarator"]
                 if len(declarators) == 1:
                     value = declarators[0].child_by_field_name("value")
@@ -257,6 +278,8 @@ class TypeScriptExtractor:
                 has_error=outer.has_error,
             )
         )
+        if kind in ("function", "method"):
+            self._locals[local] = _bound_names(header_node, self.source)
         if kind == "class":
             for heritage in node.named_children:
                 if heritage.type != "class_heritage":
@@ -278,6 +301,20 @@ class TypeScriptExtractor:
         # visit that expression itself, not only its children.
         inner = body.children if body.type in ("statement_block", "class_body") else [body]
         return [(c, c, local, local if is_class else class_scope, not is_class) for c in inner]
+
+    def _note_module_vars(self, node: Node) -> None:
+        """Module-level variables holding plain values (router, api client, schema)."""
+        for decl in node.named_children:
+            if decl.type != "variable_declarator":
+                continue
+            value = decl.child_by_field_name("value")
+            if value is not None and (
+                value.type in _FUNCTION_VALUES
+                or value.type == "object"
+                or _required_module(value, self.source) is not None
+            ):
+                continue
+            _pattern_names(decl.child_by_field_name("name"), self.source, self._module_vars)
 
     def _register_members(self, obj: Node, prefix: str) -> None:
         """Mark the function members of a module-level object literal as symbols."""
@@ -362,6 +399,51 @@ class TypeScriptExtractor:
                         self.result.imports.append(
                             ImportDef(module, 0, name, alias if alias != name else None, line, None)
                         )
+
+
+_BINDING_FIELDS = {
+    "variable_declarator": "name",
+    "catch_clause": "parameter",
+    "for_in_statement": "left",
+    "arrow_function": "parameter",
+    "function_declaration": "name",
+    "generator_function_declaration": "name",
+    "class_declaration": "name",
+}
+
+
+def _bound_names(fn: Node, source: bytes) -> set[str]:
+    """Every parameter and local name bound anywhere inside a function (not its own name)."""
+    names: set[str] = set()
+    stack = list(fn.children)
+    while stack:
+        node = stack.pop()
+        if node.type == "formal_parameters":
+            for param in node.named_children:
+                _pattern_names(param, source, names)
+        field = _BINDING_FIELDS.get(node.type)
+        if field is not None:
+            _pattern_names(node.child_by_field_name(field), source, names)
+        stack.extend(node.children)
+    return names
+
+
+def _pattern_names(node: Node | None, source: bytes, out: set[str]) -> None:
+    """Names bound by a parameter or destructuring pattern."""
+    if node is None:
+        return
+    ntype = node.type
+    if ntype in ("identifier", "shorthand_property_identifier_pattern"):
+        out.add(text(node, source))
+    elif ntype in ("required_parameter", "optional_parameter"):
+        _pattern_names(node.child_by_field_name("pattern"), source, out)
+    elif ntype in ("assignment_pattern", "object_assignment_pattern"):
+        _pattern_names(node.child_by_field_name("left"), source, out)
+    elif ntype == "pair_pattern":
+        _pattern_names(node.child_by_field_name("value"), source, out)
+    elif ntype in ("object_pattern", "array_pattern", "rest_pattern"):
+        for child in node.named_children:
+            _pattern_names(child, source, out)
 
 
 def _key(node: Node) -> tuple[int, int, str]:
