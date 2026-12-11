@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type RepoSettings } from "../api";
+import { api, isAutoJob, type RepoSettings } from "../api";
 import { useApp } from "../state";
 import { Badge, Empty, ErrorBox, Loading, when } from "../components/common";
 import { BranchPicker } from "../components/BranchPicker";
 
 const LANGS = ["python", "typescript", "tsx", "javascript"];
+const DEFAULT_AUTO_MINUTES = 30;
+const MIN_AUTO_MINUTES = 5;
 
 /** Finished jobs store their statistics as JSON in the message column. */
 function jobSummary(message: string | null): string {
@@ -63,6 +65,12 @@ export function Settings() {
   const qc = useQueryClient();
   const repo = app.repo;
   const ov = useQuery({ queryKey: ["overview", repo], queryFn: () => api.overview(repo!), enabled: repo !== null });
+  const auto = useQuery({
+    queryKey: ["auto-fetch", repo],
+    queryFn: () => api.autoFetch(repo!),
+    enabled: repo !== null,
+    refetchInterval: 30_000,
+  });
   const [s, setS] = useState<RepoSettings>({});
   const [ignores, setIgnores] = useState("");
   const [jobId, setJobId] = useState<number | null>(null);
@@ -81,7 +89,10 @@ export function Settings() {
   });
   const save = useMutation({
     mutationFn: () => api.updateSettings(repo!, settingsBody()),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["overview", repo] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["overview", repo] });
+      qc.invalidateQueries({ queryKey: ["auto-fetch", repo] });
+    },
   });
   const revisions = s.revisions ?? ["HEAD"];
   const index = useMutation({
@@ -114,6 +125,10 @@ export function Settings() {
   const langs = s.languages ?? LANGS;
   const noBranch = revisions.length === 0;
   const managed = ov.data?.repository.managed ?? false;
+  const autoMinutes = s.auto_fetch_minutes ?? 0;
+  const autoOn = autoMinutes > 0;
+  const autoTooShort = autoOn && autoMinutes < MIN_AUTO_MINUTES;
+  const a = auto.data;
 
   return (
     <div className="grid" style={{ maxWidth: 900 }}>
@@ -146,11 +161,55 @@ export function Settings() {
           Storage cap (MB)
           <input type="number" min={10} value={s.storage_cap_mb ?? ""} placeholder="no cap" onChange={(e) => setS({ ...s, storage_cap_mb: e.target.value ? Number(e.target.value) : undefined })} />
         </label>
+        <div className="field">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={autoOn}
+              onChange={(e) => setS({ ...s, auto_fetch_minutes: e.target.checked ? DEFAULT_AUTO_MINUTES : 0 })}
+            />{" "}
+            {managed ? "Fetch and index new commits automatically" : "Index new commits automatically"}
+            {autoOn && (
+              <>
+                {" "}every{" "}
+                <input
+                  type="number"
+                  aria-label="Minutes between automatic runs"
+                  min={MIN_AUTO_MINUTES}
+                  max={10080}
+                  style={{ width: 80 }}
+                  value={autoMinutes}
+                  onChange={(e) => setS({ ...s, auto_fetch_minutes: Math.max(0, Number(e.target.value)) })}
+                />{" "}
+                minutes
+              </>
+            )}
+          </label>
+          <div className="small muted">
+            Runs while Archaeon is open (archaeon serve). Any index run restarts the timer, and a run is skipped while
+            another job for this repository is still going.
+            {autoTooShort && <span className="error"> The shortest interval is {MIN_AUTO_MINUTES} minutes.</span>}
+          </div>
+          {a?.enabled && (
+            <div className="small" aria-label="Automatic fetch status">
+              {a.last_run ? (
+                <>
+                  Last automatic run: {when(a.last_run.created_at)} <Badge kind={a.last_run.status}>{a.last_run.status}</Badge>
+                </>
+              ) : (
+                "No automatic run yet."
+              )}
+              {a.next_run && <> · Next: {when(a.next_run)}</>}
+              {a.last_error && <div className="error">Last automatic run could not start: {a.last_error}</div>}
+            </div>
+          )}
+          {autoOn && !a?.enabled && !autoTooShort && <div className="small muted">Save settings to start the timer.</div>}
+        </div>
         <label className="check">
           <input type="checkbox" checked={s.enable_pr_metadata ?? false} onChange={(e) => setS({ ...s, enable_pr_metadata: e.target.checked })} /> Allow fetching pull-request metadata from GitHub for this repository
         </label>
         <div className="row">
-          <button onClick={() => save.mutate()} disabled={save.isPending || noBranch}>Save settings</button>
+          <button onClick={() => save.mutate()} disabled={save.isPending || noBranch || autoTooShort}>Save settings</button>
           <button className="primary" onClick={() => index.mutate(false)} disabled={index.isPending || noBranch}>{managed ? "Fetch and index new commits" : "Index new commits"}</button>
           <button onClick={() => index.mutate(true)} disabled={index.isPending || noBranch}>Rebuild index</button>
           {save.isSuccess && <span className="muted small">Saved.</span>}
@@ -167,7 +226,10 @@ export function Settings() {
             {ov.data!.jobs.map((j) => (
               <tr key={j.id}>
                 <td>{j.id}</td>
-                <td><Badge kind={j.status}>{j.status}</Badge></td>
+                <td>
+                  <Badge kind={j.status}>{j.status}</Badge>
+                  {isAutoJob(j) && <> <Badge>auto</Badge></>}
+                </td>
                 <td>{j.done}/{j.total}</td>
                 <td>{when(j.created_at)}</td>
                 <td>{when(j.finished_at)}</td>
