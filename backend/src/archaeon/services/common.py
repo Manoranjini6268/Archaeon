@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import sqlite3
 from dataclasses import dataclass
 from functools import lru_cache
 
-from archaeon.gitio import GitRepository
+from archaeon.gitio import GitError, GitRepository
 
 
 class NotFound(LookupError):
@@ -145,6 +146,14 @@ def resolve_revision(conn: sqlite3.Connection, repository_id: int, rev: str | No
             if not _indexed(conn, rid, row[0]):
                 raise NotFound(f"revision {rev!r} ({row[0][:12]}) is not indexed")
             return row[0]
+    # Revision expressions (HEAD~2, main^2, v1.0^{commit}) via Git, still limited to
+    # commits that are indexed.
+    if not rev.startswith("-") and len(rev) <= 256:
+        with contextlib.suppress(GitError, OSError):
+            sha = git_for(get_repo(conn, rid)).resolve(rev)
+            if _indexed(conn, rid, sha):
+                return sha
+            raise NotFound(f"revision {rev!r} ({sha[:12]}) is not indexed")
     raise NotFound(f"unknown or unindexed revision {rev!r}")
 
 
@@ -189,6 +198,22 @@ WITH RECURSIVE anc(sha) AS (
     WHERE cp.repository_id = :rid
 )
 """
+
+
+REACHABLE_CTE = """
+WITH RECURSIVE reach(sha) AS (
+    SELECT :head
+    UNION
+    SELECT r.sha FROM refs r
+    WHERE r.repository_id = :rid
+      AND EXISTS (SELECT 1 FROM commits c WHERE c.repository_id = :rid AND c.sha = r.sha)
+    UNION
+    SELECT cp.parent_sha FROM commit_parents cp JOIN reach ON cp.child_sha = reach.sha
+    WHERE cp.repository_id = :rid
+)
+"""
+"""Commits reachable from HEAD or any current ref. Commits orphaned by a history
+rewrite (amend, rebase, reset) stay in the index for old links but drop out of listings."""
 
 
 def ancestors(conn: sqlite3.Connection, rid: int, sha: str) -> set[str]:

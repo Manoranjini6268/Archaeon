@@ -7,6 +7,8 @@ import sqlite3
 from collections import Counter
 
 from archaeon.services.common import (
+    ANCESTORS_CTE,
+    REACHABLE_CTE,
     BadRequest,
     NotFound,
     RepoInfo,
@@ -101,6 +103,8 @@ def overview(conn: sqlite3.Connection, rid: int) -> dict:
         )
     ]
     coverage_notes = []
+    if not commits[0]:
+        coverage_notes.append("No commits are indexed yet: run an index job from Index settings.")
     if repo.is_shallow:
         coverage_notes.append("Shallow clone: history before the shallow boundary is missing.")
     if commits[1]:
@@ -118,7 +122,7 @@ def overview(conn: sqlite3.Connection, rid: int) -> dict:
             "last_authored": commits[3],
             "max_generation": commits[4],
         },
-        "coverage_complete": not repo.is_shallow and not commits[1],
+        "coverage_complete": bool(commits[0]) and not repo.is_shallow and not commits[1],
         "coverage_notes": coverage_notes,
         "refs": refs,
         "languages": languages,
@@ -153,13 +157,13 @@ def list_commits(
         params["path"] = path
         params["prefix"] = path.rstrip("/") + "/%"
     if revision:
-        from archaeon.services.common import ANCESTORS_CTE
-
         params["rev"] = resolve_revision(conn, rid, revision)
         sql_prefix = ANCESTORS_CTE
         where += " AND c.sha IN (SELECT sha FROM anc)"
     else:
-        sql_prefix = ""
+        params["head"] = resolve_revision(conn, rid, None)
+        sql_prefix = REACHABLE_CTE
+        where += " AND c.sha IN (SELECT sha FROM reach)"
     rows = conn.execute(
         sql_prefix
         + f"""
@@ -430,13 +434,18 @@ def lineage(
 def hotspots(
     conn: sqlite3.Connection, rid: int, limit: int = 30, path: str | None = None
 ) -> list[dict]:
-    params: dict = {"rid": rid, "limit": limit}
-    where = ""
+    try:
+        head = resolve_revision(conn, rid, None)
+    except NotFound:
+        return []
+    params: dict = {"rid": rid, "limit": limit, "head": head}
+    where = "AND fc.commit_sha IN (SELECT sha FROM reach)"
     if path:
-        where = "AND (p.path = :path OR p.path LIKE :prefix)"
+        where += " AND (p.path = :path OR p.path LIKE :prefix)"
         params |= {"path": path, "prefix": path.rstrip("/") + "/%"}
     rows = conn.execute(
-        f"""
+        REACHABLE_CTE
+        + f"""
         SELECT p.path, COUNT(DISTINCT fc.commit_sha) AS commits,
                MAX(c.generation) AS last_generation
         FROM file_changes fc
