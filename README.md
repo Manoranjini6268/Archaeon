@@ -162,11 +162,14 @@ CI runs the evaluation and uploads the report.
   large rewrites can lose lineage.
 - Dependency resolution is static: dynamic imports, runtime dispatch and
   monkey-patching are reported as unresolved. TypeScript path aliases are not resolved.
-- JavaScript: functions, arrow-function components, classes, methods and CommonJS
-  `exports.name = function` handlers are symbols; anonymous callbacks (such as Express
-  route handlers) and object literals (such as Mongoose schemas) are not. Default
-  exports are matched by name, so `import Card from "./Card"` links to `Card` when the
-  file defines it.
+- JavaScript: functions, arrow-function components, classes, methods (including
+  arrow-function class fields) and functions assigned at module level are symbols:
+  `exports.name = …`, `module.exports = function name`, `app.use = function` and
+  `Foo.prototype.bar = function`. Anonymous callbacks (such as inline Express route
+  handlers) and object literals (such as Mongoose schema definitions) are not.
+  Rendering `<Card />` links to `Card`, passing a known function by name
+  (`router.get("/", getHotels)`) is a "uses" link, and default exports are matched by
+  name, so `import Card from "./Card"` links to `Card` when the file defines it.
 - Pull-request evidence is GitHub-only and requires network access when enabled.
 - Only Python, TypeScript/TSX and JavaScript/JSX (`.js`, `.jsx`, `.mjs`, `.cjs`) are
   parsed; other files appear in history and search but have no symbols.
