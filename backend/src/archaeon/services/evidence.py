@@ -243,6 +243,9 @@ def gather(
             kinds = incoming.get(node["version_id"], set())
             if first not in anc or (kinds and kinds <= {"identical"}):
                 continue
+            if node["origin"] == "truncated":
+                # First seen at a history boundary: that commit did not change it.
+                continue
             is_origin = node["origin"] == "introduced"
             lineage_commits.add(first)
             if is_origin:
@@ -315,6 +318,7 @@ def _ancestor_set(conn: sqlite3.Connection, rid: int, sha: str) -> set[str]:
     }
 
 
+_FACT_INTENT = re.compile(r"^\s*(who|when|which commit|what commit)\b", re.I)
 _INTRO_INTENT = re.compile(r"\b(introduc\w*|creat\w*|first|origin\w*|exist\w*|written)\b", re.I)
 
 
@@ -493,6 +497,21 @@ def deterministic_answer(question: str, gathered: dict) -> dict:
         )
     claims.extend(focus_reasons)
     claims.extend(context_reasons)
+    if focus_item is not None and _FACT_INTENT.search(question):
+        # "Who/when" questions are answered from commit metadata first; the motivation
+        # status still reflects whether a reason was recorded.
+        subject_line = focus_item.text.splitlines()[0] if focus_item.text else ""
+        fact = (
+            f'The change in {focus[:12]} ("{subject_line}") was authored by '
+            f"{focus_item.meta.get('author') or 'an unknown author'} on "
+            f"{(focus_item.meta.get('authored_at') or '')[:10] or 'an unknown date'}"
+        )
+        claims.insert(0, {"text": fact + ".", "evidence": [focus_item.label], "kind": "observed"})
+        lead = fact + (
+            "; the reason it records is cited below"
+            if focus_reasons
+            else "; no reason for it is recorded in the indexed history"
+        )
     if gathered["lineage"] and any(e["ambiguous"] for e in gathered["lineage"]["edges"]):
         uncertainty.append(
             "Some lineage links are ambiguous; alternatives are listed in the lineage view."
