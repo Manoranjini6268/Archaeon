@@ -26,6 +26,17 @@ export interface RepoSettings {
   ignore_patterns?: string[];
   storage_cap_mb?: number;
   enable_pr_metadata?: boolean;
+  /** Revisions whose history is indexed; defaults to ["HEAD"]. */
+  revisions?: string[];
+}
+
+export interface Branch {
+  ref: string;
+  name: string;
+  kind: "branch" | "remote";
+  sha: string;
+  current: boolean;
+  indexed: boolean;
 }
 
 export interface Commit {
@@ -275,6 +286,7 @@ export const api = {
   importRepo: (path: string, index: boolean, max_commits: number) =>
     request<{ repository: Repository; job_id: number | null }>("POST", "/api/repositories/import", { path, index, max_commits }),
   overview: (rid: number) => request<Overview>("GET", `/api/repositories/${rid}`),
+  branches: (rid: number) => request<{ head: string | null; branches: Branch[] }>("GET", `/api/repositories/${rid}/branches`),
   deleteRepo: (rid: number) => request<{ deleted: number }>("DELETE", `/api/repositories/${rid}`),
   updateSettings: (rid: number, s: RepoSettings) => request<Repository>("PATCH", `/api/repositories/${rid}/settings`, s),
   index: (rid: number, body?: Record<string, unknown>) => request<{ job_id: number }>("POST", `/api/repositories/${rid}/index`, body),

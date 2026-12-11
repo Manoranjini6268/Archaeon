@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type RepoSettings } from "../api";
 import { useApp } from "../state";
 import { Badge, Empty, ErrorBox, Loading, when } from "../components/common";
+import { BranchPicker } from "../components/BranchPicker";
 
 const LANGS = ["python", "typescript", "tsx"];
 
@@ -47,7 +48,7 @@ export function JobProgress({ jobId }: { jobId: number }) {
         <div style={{ width: `${j.status === "done" ? 100 : pct}%` }} />
       </div>
       <div className="small muted">
-        {j.done} / {j.total || "?"} commits
+        {j.status === "done" && !j.total ? "Already up to date" : `${j.done} / ${j.total || "?"} commits`}
       </div>
     </div>
   );
@@ -78,12 +79,14 @@ export function Settings() {
     mutationFn: () => api.updateSettings(repo!, settingsBody()),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["overview", repo] }),
   });
+  const revisions = s.revisions ?? ["HEAD"];
   const index = useMutation({
     mutationFn: (rebuild: boolean) => {
       const body = settingsBody();
       return api.updateSettings(repo!, body).then(() =>
         api.index(repo!, {
           max_commits: body.max_commits ?? 500,
+          revisions: body.revisions ?? ["HEAD"],
           first_parent: body.first_parent ?? false,
           languages: body.languages ?? LANGS,
           ignore_patterns: body.ignore_patterns,
@@ -105,12 +108,14 @@ export function Settings() {
   if (ov.isLoading) return <Loading />;
   if (ov.error) return <ErrorBox error={ov.error} />;
   const langs = s.languages ?? LANGS;
+  const noBranch = revisions.length === 0;
 
   return (
     <div className="grid" style={{ maxWidth: 900 }}>
       <h1>Index settings</h1>
       {jobId !== null && <JobProgress jobId={jobId} />}
       <div className="panel grid">
+        <BranchPicker repo={repo} value={revisions} onChange={(next) => setS({ ...s, revisions: next })} />
         <label className="field">
           Maximum commits to index (newest first; older history becomes a boundary)
           <input type="number" min={1} max={20000} value={s.max_commits ?? 500} onChange={(e) => setS({ ...s, max_commits: Number(e.target.value) })} />
@@ -140,9 +145,9 @@ export function Settings() {
           <input type="checkbox" checked={s.enable_pr_metadata ?? false} onChange={(e) => setS({ ...s, enable_pr_metadata: e.target.checked })} /> Allow fetching pull-request metadata from GitHub for this repository
         </label>
         <div className="row">
-          <button onClick={() => save.mutate()} disabled={save.isPending}>Save settings</button>
-          <button className="primary" onClick={() => index.mutate(false)} disabled={index.isPending}>Index new commits</button>
-          <button onClick={() => index.mutate(true)} disabled={index.isPending}>Rebuild index</button>
+          <button onClick={() => save.mutate()} disabled={save.isPending || noBranch}>Save settings</button>
+          <button className="primary" onClick={() => index.mutate(false)} disabled={index.isPending || noBranch}>Index new commits</button>
+          <button onClick={() => index.mutate(true)} disabled={index.isPending || noBranch}>Rebuild index</button>
           {save.isSuccess && <span className="muted small">Saved.</span>}
         </div>
         <ErrorBox error={save.error || index.error} />

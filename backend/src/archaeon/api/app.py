@@ -25,7 +25,7 @@ from archaeon.jobs import JobManager
 from archaeon.paths import DEFAULT_IGNORES
 from archaeon.services import compare as compare_svc
 from archaeon.services import evidence, export, graph, history, pulls, search
-from archaeon.services.common import BadRequest, NotFound, get_repo
+from archaeon.services.common import BadRequest, NotFound, get_repo, git_for
 from archaeon.storage.db import Database, transaction, utcnow
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1", "testserver"}
@@ -38,9 +38,13 @@ class ImportRequest(BaseModel):
     max_commits: int | None = Field(500, ge=1, le=MAX_COMMITS_CAP)
 
 
+Revision = Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[^-\s][^\s]*$")]
+Revisions = Annotated[list[Revision], Field(min_length=1, max_length=50)]
+
+
 class IndexRequest(BaseModel):
     max_commits: int | None = Field(500, ge=1, le=MAX_COMMITS_CAP)
-    revisions: list[str] = ["HEAD"]
+    revisions: Revisions = ["HEAD"]
     first_parent: bool = False
     languages: list[Literal["python", "typescript", "tsx"]] = ["python", "typescript", "tsx"]
     ignore_patterns: list[str] | None = None
@@ -54,6 +58,7 @@ class SettingsRequest(BaseModel):
     ignore_patterns: list[str] | None = None
     storage_cap_mb: int | None = Field(None, ge=10)
     enable_pr_metadata: bool | None = None
+    revisions: Revisions | None = None
 
 
 class CompareRequest(BaseModel):
@@ -229,16 +234,58 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
             )
         return get_repo(c, rid).to_dict()
 
+    @app.get("/api/repositories/{rid}/branches")
+    def branches(rid: int, c: Conn):
+        """Branches as they are in the repository now (not as of the last index run)."""
+        repo = get_repo(c, rid)
+        try:
+            git = git_for(repo)
+            refs = git.refs()
+            head = git.head()
+        except (GitError, OSError) as exc:
+            raise HTTPException(409, f"repository is not readable: {exc}") from exc
+        indexed = {
+            r[0] for r in c.execute("SELECT sha FROM commits WHERE repository_id = ?", (rid,))
+        }
+        out = []
+        for ref in refs:
+            if ref.kind not in ("branch", "remote") or ref.name.endswith("/HEAD"):
+                continue
+            prefix = "refs/heads/" if ref.kind == "branch" else "refs/remotes/"
+            out.append(
+                {
+                    "ref": ref.name,
+                    "name": ref.name.removeprefix(prefix),
+                    "kind": ref.kind,
+                    "sha": ref.sha,
+                    "current": ref.name == head,
+                    "indexed": ref.sha in indexed,
+                }
+            )
+        out.sort(key=lambda b: (b["kind"] != "branch", not b["current"], b["name"].lower()))
+        return {"head": head, "branches": out}
+
     @app.post("/api/repositories/{rid}/index")
     def index(rid: int, c: Conn, req: Annotated[IndexRequest | None, Body()] = None):
         repo = get_repo(c, rid)
         s = repo.settings
         req = req or IndexRequest(
             max_commits=s.get("max_commits", 500),
+            revisions=s.get("revisions", ["HEAD"]),
             first_parent=s.get("first_parent", False),
             languages=s.get("languages", ["python", "typescript", "tsx"]),
             ignore_patterns=s.get("ignore_patterns"),
         )
+        # Fail the request, not the background job, when a branch has gone away.
+        git = git_for(repo)
+        missing = []
+        for rev in req.revisions:
+            try:
+                git.resolve(rev)
+            except GitError:
+                missing.append(rev)
+        if missing:
+            raise HTTPException(400, f"unknown revision(s): {', '.join(missing)}")
         options = IndexOptions(
             max_commits=req.max_commits,
             revisions=req.revisions,
