@@ -51,6 +51,8 @@ def test_ignores_secrets_by_default():
 def test_language_detection():
     assert detect_language("a/b.py") == "python"
     assert detect_language("a/b.tsx") == "tsx"
+    for name in ("a/b.js", "a/B.JSX", "a/b.mjs", "a/b.cjs"):
+        assert detect_language(name) == "javascript"
     assert detect_language("Makefile") is None
     assert detect_language("dir.py/README") is None
 

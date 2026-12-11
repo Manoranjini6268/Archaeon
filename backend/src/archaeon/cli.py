@@ -69,6 +69,29 @@ def _repo_id(conn, repo: str) -> int:
     return int(row[0])
 
 
+class _Progress:
+    """One overwritten status line on a terminal; plain lines when output is redirected."""
+
+    def __init__(self) -> None:
+        self.tty = sys.stderr.isatty()
+        self.phase: str | None = None
+        self.open = False
+
+    def show(self, msg: str, phase: str | None = None) -> None:
+        if self.tty:
+            typer.echo(f"\r{msg:<60}", nl=False, err=True)
+            self.open = True
+        elif phase is None or phase != self.phase:
+            # Without a terminal, skip repeated percentages of the same download phase.
+            typer.echo(msg, err=True)
+        self.phase = phase
+
+    def end(self) -> None:
+        if self.open:
+            typer.echo("", err=True)
+            self.open = False
+
+
 def _fail(exc: Exception) -> None:
     typer.secho(f"error: {exc}", fg=typer.colors.RED, err=True)
     raise typer.Exit(code=1)
@@ -129,8 +152,10 @@ def index(
     conn = connect(db_path)
     revisions = rev or ["HEAD"]
 
+    live = _Progress()
+
     def progress(done: int, total: int, msg: str) -> None:
-        typer.echo(f"\r[{done}/{total}] {msg}", nl=False, err=True)
+        live.show(f"[{done}/{total}] {msg}")
 
     target = path
     if looks_like_url(path):
@@ -150,10 +175,11 @@ def index(
             remotes.run_fetch(
                 get_repo(conn, rid).path,
                 plan,
-                lambda pct, msg: typer.echo(f"\r{msg:<60}", nl=False, err=True),
+                lambda pct, msg: live.show(msg, phase=msg.rstrip("0123456789% ")),
             )
-            typer.echo("", err=True)
+            live.end()
         except (RemoteError, BadRequest) as exc:
+            live.end()
             _fail(exc)
         target = get_repo(conn, rid).path
         revisions = [f"refs/heads/{b}" for b in plan.branches]
@@ -166,16 +192,15 @@ def index(
 
     try:
         stats = index_repository(conn, target, options, progress)
-    except (NotARepositoryError, GitError) as exc:
-        _fail(exc)
-    except IndexCancelled as exc:
+    except (NotARepositoryError, GitError, IndexCancelled) as exc:
+        live.end()
         _fail(exc)
     except KeyboardInterrupt:
         typer.echo(
             "\ninterrupted; completed batches are kept and indexing resumes next run", err=True
         )
         raise typer.Exit(130) from None
-    typer.echo("", err=True)
+    live.end()
     typer.echo(
         f"repository {stats.repository_id}: {stats.commits_indexed} commits indexed, "
         f"{stats.commits_skipped} already indexed, {stats.blobs_parsed} blobs parsed, "

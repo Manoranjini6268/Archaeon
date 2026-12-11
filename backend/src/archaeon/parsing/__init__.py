@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from archaeon.parsing.base import ImportDef, ParseResult, RefDef, SymbolDef
 
-PARSER_VERSION = 1
-SUPPORTED_LANGUAGES = ("python", "typescript", "tsx")
+PARSER_VERSION = 5
+SUPPORTED_LANGUAGES = ("python", "typescript", "tsx", "javascript")
 
 
 def parse(language: str, source: bytes) -> ParseResult | None:
@@ -17,6 +17,10 @@ def parse(language: str, source: bytes) -> ParseResult | None:
         from archaeon.parsing.typescript import parse_typescript
 
         return parse_typescript(source, tsx=language == "tsx")
+    if language == "javascript":
+        from archaeon.parsing.typescript import parse_javascript
+
+        return parse_javascript(source)
     return None
 
 

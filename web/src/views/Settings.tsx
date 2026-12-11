@@ -5,7 +5,7 @@ import { useApp } from "../state";
 import { Badge, Empty, ErrorBox, Loading, when } from "../components/common";
 import { BranchPicker } from "../components/BranchPicker";
 
-const LANGS = ["python", "typescript", "tsx"];
+const LANGS = ["python", "typescript", "tsx", "javascript"];
 
 /** Finished jobs store their statistics as JSON in the message column. */
 function jobSummary(message: string | null): string {

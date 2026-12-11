@@ -211,3 +211,22 @@ def test_cli_indexes_a_url_and_accepts_it_as_repo(remote, tmp_path):
     assert "3 commits indexed" in out.output
     commits = runner.invoke(cli_app, ["commits", "-r", url, "--db", db])
     assert commits.exit_code == 0 and "Add extra" in commits.output
+
+
+def test_cli_progress_without_a_terminal_prints_plain_lines(capsys, monkeypatch):
+    from archaeon import cli
+
+    monkeypatch.setattr(cli.sys.stderr, "isatty", lambda: False, raising=False)
+    live = cli._Progress()
+    for pct in (0, 50, 100):
+        live.show(f"downloading: receiving objects {pct}%", phase="downloading: receiving objects")
+    live.show("download complete", phase="download complete")
+    live.show("[3/3] indexed abc")
+    live.end()
+    err = capsys.readouterr().err
+    assert "\r" not in err
+    assert err.splitlines() == [
+        "downloading: receiving objects 0%",
+        "download complete",
+        "[3/3] indexed abc",
+    ]

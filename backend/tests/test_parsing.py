@@ -122,3 +122,187 @@ def test_typescript_extraction():
     assert ("g", "h", "call") in refs
     assert ("arrow", "k", "call") in refs
     assert any(r.kind == "decorates" and r.target == "Dec" for r in result.refs)
+
+
+JS = b"""
+const express = require("express");
+const { Router, json: parseJson } = require("express");
+const User = require("./models/User");
+import React, { useState } from "react";
+var legacy = function (a) { return a + 1; };
+const Home = () => { const [x, setX] = useState(0); return <div onClick={() => setX(x + 1)}>{x}</div>; };
+class Room extends Base { book(n) { return save(n); } }
+async function getRooms(req, res) { res.json(await Room.find()); }
+module.exports = { getRooms };
+"""
+
+
+def test_javascript_extraction():
+    result = parse("javascript", JS)
+    assert result.error_count == 0
+    syms = by_name(result)
+    assert set(syms) == {"legacy", "Home", "Room", "Room.book", "getRooms"}
+    assert syms["Home"].kind == "function"
+    assert syms["Room.book"].kind == "method"
+    imports = {(i.module, i.name, i.alias) for i in result.imports}
+    assert ("express", None, "express") in imports
+    assert ("express", "Router", None) in imports
+    assert ("express", "json", "parseJson") in imports
+    assert ("./models/User", None, "User") in imports
+    assert ("react", "default", "React") in imports
+    refs = {(r.scope, r.target, r.kind) for r in result.refs}
+    assert ("Room", "Base", "inherits") in refs
+    assert ("Room.book", "save", "call") in refs
+    assert ("Home", "useState", "call") in refs
+
+
+def test_require_inside_a_function_is_not_an_import():
+    result = parse("javascript", b"function f() { const x = require('./x'); return x; }")
+    assert result.imports == []
+
+
+def test_commonjs_exported_functions_are_symbols():
+    src = b"""
+exports.getHotels = async (req, res) => { res.json(await Hotel.find()); };
+module.exports.protect = function (req, res, next) { next(); };
+exports.limit = 5;
+schema.methods.match = async function (p) { return compare(p); };
+"""
+    result = parse("javascript", src)
+    syms = by_name(result)
+    assert set(syms) == {"getHotels", "protect", "schema.methods.match"}
+    assert syms["getHotels"].kind == "function"
+    refs = {(r.scope, r.target) for r in result.refs}
+    assert ("getHotels", "Hotel.find") in refs
+
+
+def test_jsx_components_are_references():
+    src = b"""
+const Page = () => (
+  <Layout>
+    <Ctx.Provider value={1}><Card title="x" /></Ctx.Provider>
+    <div><span /></div>
+  </Layout>
+);
+"""
+    result = parse("javascript", src)
+    targets = {(r.scope, r.target) for r in result.refs}
+    assert {("Page", "Layout"), ("Page", "Card"), ("Page", "Ctx.Provider")} <= targets
+    assert not any(t in ("div", "span") for _, t in targets)
+
+
+def test_expression_bodied_arrow_functions_keep_their_references():
+    result = parse("javascript", b"const App = () => <Card />;\nconst run = () => go(1);\n")
+    refs = {(r.scope, r.target) for r in result.refs}
+    assert {("App", "Card"), ("run", "go")} <= refs
+
+
+def test_functions_assigned_to_objects_and_prototypes():
+    src = b"""
+var app = exports = module.exports = {};
+app.use = function use(fn) { return this.lazyrouter(fn); };
+res.send = async (body) => { finish(body); };
+View.prototype.lookup = function lookup(name) { return resolve(name); };
+module.exports = function handler(req, res) { send(res); };
+a.b.c.d = function () {};
+this.x = function () {};
+app.settings = {};
+"""
+    result = parse("javascript", src)
+    syms = by_name(result)
+    assert set(syms) == {"app.use", "res.send", "View.lookup", "handler"}
+    assert syms["app.use"].kind == "function" and syms["app.use"].name == "use"
+    assert syms["View.lookup"].kind == "method" and syms["View.lookup"].parent_name == "View"
+    refs = {(r.scope, r.target) for r in result.refs}
+    assert ("res.send", "finish") in refs and ("View.lookup", "resolve") in refs
+    assert ("handler", "send") in refs
+
+
+def test_arrow_function_class_fields_are_methods():
+    src = b"class A extends Component { state = {}; handle = (e) => { go(e); }; render() {} }"
+    for language in ("javascript", "typescript"):
+        syms = by_name(parse(language, src))
+        assert set(syms) == {"A", "A.handle", "A.render"}, language
+        assert syms["A.handle"].kind == "method"
+
+
+def test_anonymous_default_exports_are_named_default():
+    cases = {
+        b"export default function () { a(); }": ("default", "function"),
+        b"export default () => <A />;": ("default", "function"),
+        b"export default class extends B { render() {} }": ("default", "class"),
+        b"module.exports = (req, res) => send(res);": ("default", "function"),
+        b"export default function Named() {}": ("Named", "function"),
+    }
+    for src, (name, kind) in cases.items():
+        syms = by_name(parse("javascript", src))
+        assert name in syms and syms[name].kind == kind, src
+    syms = by_name(parse("javascript", b"export default class extends B { render() {} }"))
+    assert "default.render" in syms
+
+
+def test_functions_in_module_level_objects_are_symbols():
+    src = b"""
+const api = { get(x) { return f(x); }, post: function (y) {}, put: (z) => 3, n: 1,
+  [dynamic]: () => 1, "with-dash": () => 2, nested: { deep() {} } };
+module.exports = { create() {}, remove: async () => {} };
+export default { data() { return load(); } };
+function outer() { const local = { m() {} }; }
+let a = 1, b = { skipped() {} };
+"""
+    syms = by_name(parse("javascript", src))
+    assert set(syms) == {
+        "api.get",
+        "api.post",
+        "api.put",
+        "api.with-dash",
+        "create",
+        "remove",
+        "default.data",
+        "outer",
+    }
+    assert syms["api.get"].name == "get" and syms["api.get"].kind == "function"
+    refs = {(r.scope, r.target) for r in parse("javascript", src).refs}
+    assert ("api.get", "f") in refs and ("default.data", "load") in refs
+
+
+def test_calls_through_parameters_and_local_variables_are_not_references():
+    src = b"""
+import { useState } from "react";
+const express = require("express");
+const Hotel = require("../models/Hotel");
+const router = express.Router();
+const api = { list() { return fetchAll(); } };
+const SearchBar = ({ onSearch, config: { cb } }, [first]) => {
+  const [data, setData] = useState({});
+  const submit = (e) => { e.preventDefault(); onSearch(data); cb(); first(); helper(data); };
+  try { run(); } catch (err) { err.log(); }
+  api.list(); setData({});
+  return <Card onClick={submit} />;
+};
+function fact(n) { return n ? fact(n - 1) : 1; }
+exports.getHotels = async (req, res) => { res.json(await Hotel.find()); };
+router.get("/", exports.getHotels);
+"""
+    refs = {(r.scope, r.target) for r in parse("javascript", src).refs}
+    assert {
+        ("SearchBar", "useState"),
+        ("SearchBar", "helper"),
+        ("SearchBar", "run"),
+        ("SearchBar", "api.list"),
+        ("SearchBar", "Card"),
+        ("fact", "fact"),
+        ("getHotels", "Hotel.find"),
+        (None, "express.Router"),
+        ("api.list", "fetchAll"),
+    } <= refs
+    targets = {t for _, t in refs}
+    for local in ("e.preventDefault", "onSearch", "cb", "first", "setData", "err.log"):
+        assert local not in targets, local
+    assert "res.json" not in targets and "router.get" not in targets
+
+
+def test_typescript_parameters_are_local_too():
+    src = b"function f(this: X, a?: Cb, { b }: T = {}) { a(); b(); g(); }"
+    refs = {r.target for r in parse("typescript", src).refs}
+    assert refs == {"g"}

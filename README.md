@@ -5,8 +5,8 @@ evolved: symbol lineage across renames, moves, splits and merges; dependency cha
 between revisions; and evidence-backed answers about why code changed, always pinned
 to immutable commit SHAs.
 
-Status: P0 feature set (PRD R1–R10) implemented and evaluated. Python and
-TypeScript/TSX are supported.
+Status: P0 feature set (PRD R1–R10) implemented and evaluated. Python,
+TypeScript/TSX and JavaScript/JSX are supported.
 
 ## Principles
 
@@ -162,9 +162,24 @@ CI runs the evaluation and uploads the report.
   large rewrites can lose lineage.
 - Dependency resolution is static: dynamic imports, runtime dispatch and
   monkey-patching are reported as unresolved. TypeScript path aliases are not resolved.
+- JavaScript: functions, arrow-function components, classes, methods (including
+  arrow-function class fields) and functions assigned at module level are symbols:
+  `exports.name = …`, `module.exports = function name`, `app.use = function` and
+  `Foo.prototype.bar = function`. Functions in a module-level object literal are named
+  after the object (`const api = { get() {} }` gives `api.get`; members of
+  `module.exports = {…}` keep their own names). An anonymous default export
+  (`export default () => …`, `module.exports = function () {…}`) is the symbol
+  `default`, which keeps its history when the file is renamed. Inline callbacks (such
+  as `router.get("/", (req, res) => …)`) and objects nested inside functions are not
+  symbols. Rendering `<Card />` links to `Card`, passing a known function by name
+  (`router.get("/", getHotels)`) is a "uses" link, and `import Card from "./Card"`
+  links to that file's default export, or to `Card` when the file defines it. Calls
+  through parameters and local variables (`setData()`, `e.preventDefault()`,
+  `res.json()`) are not dependencies, and a call on an imported module that is not one
+  of its symbols (`Hotel.find()` on a Mongoose model) links to that module's file.
 - Pull-request evidence is GitHub-only and requires network access when enabled.
-- Only Python and TypeScript/TSX are parsed; other files appear in history and search
-  but have no symbols.
+- Only Python, TypeScript/TSX and JavaScript/JSX (`.js`, `.jsx`, `.mjs`, `.cjs`) are
+  parsed; other files appear in history and search but have no symbols.
 
 ## Layout
 

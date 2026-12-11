@@ -42,6 +42,10 @@ LANGUAGE_BY_EXTENSION: dict[str, str] = {
     ".tsx": "tsx",
     ".mts": "typescript",
     ".cts": "typescript",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
 }
 
 SYMLINK_MODE = "120000"

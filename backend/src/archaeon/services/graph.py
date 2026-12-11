@@ -61,8 +61,45 @@ TS_GLOBALS = frozenset(
         "encodeURIComponent",
         "decodeURIComponent",
         "structuredClone",
+        "module",
+        "exports",
+        "process",
+        "Buffer",
+        "__dirname",
+        "__filename",
+        "URL",
+        "URLSearchParams",
+        "FormData",
+        "Headers",
+        "Request",
+        "Response",
+        "AbortController",
+        "Blob",
+        "File",
+        "FileReader",
+        "TextEncoder",
+        "TextDecoder",
+        "Intl",
+        "localStorage",
+        "sessionStorage",
+        "navigator",
+        "location",
+        "history",
+        "alert",
+        "confirm",
+        "prompt",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+        "queueMicrotask",
+        "atob",
+        "btoa",
+        "isNaN",
+        "isFinite",
     ]
 )
+# Tried in order when an import omits the extension: ./a -> ./a.ts, ./a.js, ...
+_MODULE_EXTENSIONS = (".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+_INDEX_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx")
 MAX_GRAPH_NODES = 150
 
 
@@ -155,8 +192,8 @@ class _Resolver:
         target = posixpath.normpath(posixpath.join(posixpath.dirname(importer), spec))
         for cand in (
             target,
-            *(target + ext for ext in (".ts", ".tsx", ".d.ts", ".mts", ".cts")),
-            *(f"{target}/index{ext}" for ext in (".ts", ".tsx")),
+            *(target + ext for ext in _MODULE_EXTENSIONS),
+            *(f"{target}/index{ext}" for ext in _INDEX_EXTENSIONS),
         ):
             if cand in self.ts_paths:
                 return cand
@@ -202,7 +239,7 @@ class _Resolver:
                 if name is None and alias:
                     out[alias] = (mod_path, None, module)
                 elif name:
-                    out[alias or name] = (mod_path, None if name == "default" else name, module)
+                    out[alias or name] = (mod_path, name, module)
         return out
 
     def module_edges(self, path: str, blob: str, lang: str) -> list[Edge]:
@@ -273,6 +310,13 @@ class _Resolver:
         if mod_path is None:
             return None, f"external: {label}"
         remaining = parts[1:]
+        # Bound to the whole module (require, namespace or an unmatched default import):
+        # a member that is not a symbol still depends on that module, e.g. Hotel.find
+        # on a Mongoose model or axios.get on a configured instance.
+        whole_module = sym_name is None
+        if sym_name == "default":
+            sym_name = self.default_export(mod_path, head)
+            whole_module = sym_name is None
         if sym_name:
             remaining = [sym_name, *remaining]
         target_syms = self.symbols.get(mod_path, {})
@@ -281,8 +325,32 @@ class _Resolver:
             if cand in target_syms:
                 return f"v:{target_syms[cand]['version_id']}", None
         if not remaining:
+            if lang != "python" and sym_name is None and "default" in target_syms:
+                # const handler = require("./handler"); handler(req, res)
+                return f"v:{target_syms['default']['version_id']}", None
+            return f"m:{mod_path}", None
+        if whole_module and lang != "python":
             return f"m:{mod_path}", None
         return None, f"not found in {mod_path}"
+
+    def default_export(self, mod_path: str, local: str) -> str | None:
+        """Best guess at the symbol a default import binds to.
+
+        An anonymous default export is the symbol "default". Otherwise prefer a top-level
+        symbol named like the importing binding or the file (Card.jsx -> Card), else the
+        file's only one.
+        """
+        syms = self.symbols.get(mod_path, {})
+        if "default" in syms:
+            return "default"
+        stem = posixpath.basename(mod_path).split(".")[0]
+        if stem == "index":
+            stem = posixpath.basename(posixpath.dirname(mod_path))
+        for cand in (local, stem):
+            if cand in syms:
+                return cand
+        top = [name for name in syms if "." not in name]
+        return top[0] if len(top) == 1 else None
 
 
 _GRAPH_CACHE: dict[tuple[str, int, str], RevisionGraph] = {}
@@ -328,7 +396,9 @@ def build_graph(conn: sqlite3.Connection, rid: int, sha: str) -> RevisionGraph:
                 else f"m:{path}"
             )
             node, reason = r.resolve_ref(path, lang, scope, target, binds)
-            if reason == "builtin":
+            if reason == "builtin" or (node is None and kind == "uses"):
+                # A value passed as an argument is only worth an edge when it is a
+                # known function or module; local variables would just add noise.
                 continue
             if node is None:
                 graph.edges.append(

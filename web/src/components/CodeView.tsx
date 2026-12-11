@@ -11,6 +11,7 @@ function languageFor(lang: string | null | undefined): Extension {
   if (lang === "python") return python();
   if (lang === "typescript") return javascript({ typescript: true });
   if (lang === "tsx") return javascript({ typescript: true, jsx: true });
+  if (lang === "javascript") return javascript({ jsx: true });
   return [];
 }
 
