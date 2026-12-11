@@ -170,12 +170,17 @@ def symbol_history(
         lines.append(
             f"introduced  {c['sha'][:12]}  {c['authored_at'][:10]}  {c['subject']}  ({n['path']})"
         )
+    per_commit: dict[str, int] = {}
+    for e in lin["edges"]:
+        per_commit[e["commit"]["sha"]] = per_commit.get(e["commit"]["sha"], 0) + 1
     for e in lin["edges"]:
         c = e["commit"]
         flag = " ambiguous" if e["ambiguous"] else ""
+        # A merge commit has one step per parent; name the parent to tell them apart.
+        parent = f" (vs parent {e['parent_sha'][:12]})" if per_commit[c["sha"]] > 1 else ""
         lines.append(
             f"{e['kind']:<11} {c['sha'][:12]}  {c['authored_at'][:10]}  {c['subject'][:60]}"
-            f"  [{e['confidence']} {e['score']:.2f}{flag}]"
+            f"{parent}  [{e['confidence']} {e['score']:.2f}{flag}]"
         )
     if lin["truncated"]:
         lines.append("... history continues before the indexed range (boundary commit)")

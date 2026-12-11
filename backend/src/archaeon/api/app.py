@@ -180,7 +180,10 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
 
     @app.post("/api/repositories/import")
     def import_repository(req: ImportRequest, c: Conn):
-        path = Path(req.path).expanduser()
+        raw = req.path.strip()
+        path = Path(raw).expanduser()
+        if not raw or not path.is_absolute():
+            raise HTTPException(400, "provide an absolute path to a local Git repository")
         roots = _allowed_roots()
         resolved = path.resolve()
         if roots is not None and not any(resolved.is_relative_to(r) for r in roots):
@@ -203,6 +206,10 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
     def delete_repository(rid: int, c: Conn):
         get_repo(c, rid)
         from archaeon.indexing.ingest import clear_repository_index
+
+        # A job left running would keep writing rows for a deleted (and reusable) id.
+        if not jobs.stop_repository(rid):
+            raise HTTPException(409, "an index job for this repository did not stop; retry")
 
         clear_repository_index(c, rid)
         with transaction(c):
@@ -254,6 +261,8 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
 
     @app.post("/api/jobs/{job_id}/cancel")
     def cancel_job(job_id: int):
+        if jobs.get(job_id) is None:
+            raise HTTPException(404, "job not found")
         return {"cancelled": jobs.cancel(job_id)}
 
     @app.get("/api/commits")
@@ -267,7 +276,7 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
     ):
         return history.list_commits(c, repository_id, limit, offset, path, revision)
 
-    @app.get("/api/commits/{rev}")
+    @app.get("/api/commits/{rev:path}")
     def commit(rev: str, c: Conn, repository_id: int):
         return history.commit_detail(c, repository_id, rev)
 
@@ -369,7 +378,11 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
                 raise HTTPException(404)
             candidate = (dist / full_path).resolve()
             if full_path and candidate.is_file() and candidate.is_relative_to(dist.resolve()):
-                return FileResponse(candidate)
-            return FileResponse(dist / "index.html")
+                # Vite puts a content hash in asset names, so they never change in place.
+                hashed = full_path.startswith("assets/")
+                headers = {"Cache-Control": "public, max-age=31536000, immutable"} if hashed else {}
+                return FileResponse(candidate, headers=headers)
+            # The page names the current asset hashes: always revalidate it after an upgrade.
+            return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
 
     return app

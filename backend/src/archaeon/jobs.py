@@ -110,6 +110,26 @@ class JobManager:
         event.set()
         return True
 
+    def stop_repository(self, repository_id: int, timeout: float = 30.0) -> bool:
+        """Cancel this repository's active jobs and wait for them; True when none remain."""
+        conn = self.db.conn()
+        active = [
+            int(r[0])
+            for r in conn.execute(
+                "SELECT id FROM index_jobs WHERE repository_id = ? AND status IN ('queued', 'running')",
+                (repository_id,),
+            )
+        ]
+        for job_id in active:
+            self.cancel(job_id)
+        for job_id in active:
+            thread = self._threads.get(job_id)
+            if thread is not None:
+                thread.join(timeout)
+                if thread.is_alive():
+                    return False
+        return True
+
     def get(self, job_id: int) -> dict | None:
         row = self.db.conn().execute("SELECT * FROM index_jobs WHERE id = ?", (job_id,)).fetchone()
         if row is None:
