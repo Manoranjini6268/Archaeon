@@ -170,7 +170,7 @@ schema.methods.match = async function (p) { return compare(p); };
 """
     result = parse("javascript", src)
     syms = by_name(result)
-    assert set(syms) == {"getHotels", "protect"}
+    assert set(syms) == {"getHotels", "protect", "schema.methods.match"}
     assert syms["getHotels"].kind == "function"
     refs = {(r.scope, r.target) for r in result.refs}
     assert ("getHotels", "Hotel.find") in refs
@@ -195,3 +195,32 @@ def test_expression_bodied_arrow_functions_keep_their_references():
     result = parse("javascript", b"const App = () => <Card />;\nconst run = () => go(1);\n")
     refs = {(r.scope, r.target) for r in result.refs}
     assert {("App", "Card"), ("run", "go")} <= refs
+
+
+def test_functions_assigned_to_objects_and_prototypes():
+    src = b"""
+var app = exports = module.exports = {};
+app.use = function use(fn) { return this.lazyrouter(fn); };
+res.send = async (body) => { finish(body); };
+View.prototype.lookup = function lookup(name) { return resolve(name); };
+module.exports = function handler(req, res) { send(res); };
+a.b.c.d = function () {};
+this.x = function () {};
+app.settings = {};
+"""
+    result = parse("javascript", src)
+    syms = by_name(result)
+    assert set(syms) == {"app.use", "res.send", "View.lookup", "handler"}
+    assert syms["app.use"].kind == "function" and syms["app.use"].name == "use"
+    assert syms["View.lookup"].kind == "method" and syms["View.lookup"].parent_name == "View"
+    refs = {(r.scope, r.target) for r in result.refs}
+    assert ("res.send", "finish") in refs and ("View.lookup", "resolve") in refs
+    assert ("handler", "send") in refs
+
+
+def test_arrow_function_class_fields_are_methods():
+    src = b"class A extends Component { state = {}; handle = (e) => { go(e); }; render() {} }"
+    for language in ("javascript", "typescript"):
+        syms = by_name(parse(language, src))
+        assert set(syms) == {"A", "A.handle", "A.render"}, language
+        assert syms["A.handle"].kind == "method"

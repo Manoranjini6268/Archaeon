@@ -31,6 +31,7 @@ _CLASS_DECLS = {"class_declaration", "abstract_class_declaration"}
 _TYPE_DECLS = {"interface_declaration": "interface", "type_alias_declaration": "type"}
 _FUNCTION_VALUES = {"arrow_function", "function_expression", "function"}
 _VARIABLE_DECLS = {"lexical_declaration", "variable_declaration"}
+_FIELD_DECLS = {"public_field_definition", "field_definition"}
 
 
 def _dotted(node: Node | None, source: bytes) -> str | None:
@@ -118,6 +119,7 @@ class TypeScriptExtractor:
         name_node: Node | None = None
         body: Node | None = None
         header_node = node
+        assigned: tuple[str, str | None] | None = None  # (local name, parent) for obj.x = fn
         if in_function:
             return None
         if ctype in _FUNCTION_DECLS:
@@ -126,6 +128,12 @@ class TypeScriptExtractor:
             kind, name_node = "class", node.child_by_field_name("name")
         elif ctype == "method_definition" and class_scope is not None:
             kind, name_node = "method", node.child_by_field_name("name")
+        elif ctype in _FIELD_DECLS and class_scope is not None:
+            # handleClick = (e) => { ... } inside a class body
+            value = node.child_by_field_name("value")
+            if value is not None and value.type in _FUNCTION_VALUES:
+                kind, name_node = "method", node.child_by_field_name("name")
+                header_node = value
         elif ctype in _TYPE_DECLS:
             kind, name_node = _TYPE_DECLS[ctype], node.child_by_field_name("name")
         elif ctype in _VARIABLE_DECLS and scope is None:
@@ -136,26 +144,37 @@ class TypeScriptExtractor:
                     kind, name_node = "function", declarators[0].child_by_field_name("name")
                     header_node = value
         elif ctype == "expression_statement" and scope is None:
-            # CommonJS: exports.name = function ... / module.exports.name = (...) => ...
             expr = node.named_children[0] if node.named_children else None
             if expr is not None and expr.type == "assignment_expression":
                 left = expr.child_by_field_name("left")
                 value = expr.child_by_field_name("right")
-                target = _dotted(left, self.source)
-                if (
-                    target is not None
+                assigned = _assigned_function(_dotted(left, self.source))
+                if assigned is not None and value is not None and value.type in _FUNCTION_VALUES:
+                    kind = "method" if assigned[1] else "function"
+                    name_node = left.child_by_field_name("property")
+                    header_node = value
+                elif (
+                    _dotted(left, self.source) == "module.exports"
                     and value is not None
                     and value.type in _FUNCTION_VALUES
-                    and target.count(".") == (2 if target.startswith("module.") else 1)
-                    and target.startswith(("exports.", "module.exports."))
+                    and value.child_by_field_name("name") is not None
                 ):
-                    kind, name_node = "function", left.child_by_field_name("property")
-                    header_node = value
+                    # module.exports = function handler(req, res) { ... }
+                    kind, name_node, header_node = (
+                        "function",
+                        value.child_by_field_name("name"),
+                        value,
+                    )
+                    assigned = None
+                else:
+                    assigned = None
         if kind is None or name_node is None:
             return None
         body = header_node.child_by_field_name("body")
         name = text(name_node, self.source)
         local = f"{scope}.{name}" if scope else name
+        if assigned is not None:
+            local, scope = assigned
         header_end = body.start_byte if body is not None else node.end_byte
         signature = squash(self.source[outer.start_byte : header_end].decode("utf-8", "replace"))
         span = self.source[outer.start_byte : outer.end_byte]
@@ -277,6 +296,28 @@ class TypeScriptExtractor:
                         self.result.imports.append(
                             ImportDef(module, 0, name, alias if alias != name else None, line, None)
                         )
+
+
+def _assigned_function(target: str | None) -> tuple[str, str | None] | None:
+    """Symbol name and parent for a module-level ``target = function``, or None.
+
+    exports.f / module.exports.f -> f; Foo.prototype.m -> Foo.m (a method of Foo);
+    app.use / res.send -> app.use (an object's function, as Express defines its API).
+    """
+    if target is None or "." not in target:
+        return None
+    parts = target.split(".")
+    if parts[0] == "exports" and len(parts) == 2:
+        return parts[1], None
+    if parts[:2] == ["module", "exports"]:
+        return (parts[2], None) if len(parts) == 3 else None
+    if parts[0] in ("this", "module", "exports", "window", "globalThis"):
+        return None
+    if len(parts) == 3 and parts[1] == "prototype":
+        return f"{parts[0]}.{parts[2]}", parts[0]
+    if "prototype" in parts or len(parts) > 3:
+        return None
+    return target, None
 
 
 def _required_module(node: Node | None, source: bytes) -> str | None:
