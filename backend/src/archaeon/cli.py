@@ -465,15 +465,49 @@ def eval_cmd(
         raise typer.Exit(code=2)
 
 
+def _refresh_ui(build: bool) -> None:
+    """Rebuild, or warn about, a workbench UI that is older than its source."""
+    from archaeon import webbuild
+
+    state = webbuild.check()
+    if state is None or state.reason is None:
+        return
+    if build:
+        typer.echo(f"{state.reason}; rebuilding it (npm run build)...", err=True)
+        ok, message = webbuild.rebuild(state)
+        if ok:
+            typer.echo(message, err=True)
+            return
+        typer.secho(
+            f"warning: could not rebuild the UI: {message}", fg=typer.colors.YELLOW, err=True
+        )
+    else:
+        typer.secho(f"warning: {state.reason}", fg=typer.colors.YELLOW, err=True)
+    served = "the previous build" if (state.dist / "index.html").is_file() else "no UI (API only)"
+    typer.secho(
+        f"Serving {served}. To update it: cd {state.web} && npm ci && npm run build",
+        fg=typer.colors.YELLOW,
+        err=True,
+    )
+
+
 @app.command()
 def serve(
     host: str = "127.0.0.1",
     port: int = 8765,
     db: DbOpt = None,
     env_file: EnvFileOpt = None,
+    build: Annotated[
+        bool,
+        typer.Option(
+            "--build/--no-build",
+            help="Rebuild the workbench UI first when its source is newer (source checkouts).",
+        ),
+    ] = True,
 ) -> None:
     """Run the local workbench API (and UI, when built)."""
     _use_env_file(env_file)
+    _refresh_ui(build)
     import uvicorn
 
     from archaeon.api import create_app
