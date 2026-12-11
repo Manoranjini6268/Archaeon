@@ -22,12 +22,15 @@ from archaeon import __version__
 from archaeon.gitio import GitError, GitRepository, NotARepositoryError
 from archaeon.indexing.ingest import IndexOptions, register_repository
 from archaeon.jobs import JobManager
+from archaeon.parsing import SUPPORTED_LANGUAGES
 from archaeon.paths import DEFAULT_IGNORES
 from archaeon.remote import RemoteError, clones_root, is_managed, remove_clone
 from archaeon.services import compare as compare_svc
 from archaeon.services import evidence, export, graph, history, pulls, remotes, search
 from archaeon.services.common import BadRequest, NotFound, get_repo, git_for
 from archaeon.storage.db import Database, transaction, utcnow
+
+Language = Literal["python", "typescript", "tsx", "javascript"]
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1", "testserver"}
 MAX_COMMITS_CAP = 20_000
@@ -62,7 +65,7 @@ class IndexRequest(BaseModel):
     max_commits: int | None = Field(500, ge=1, le=MAX_COMMITS_CAP)
     revisions: Revisions = ["HEAD"]
     first_parent: bool = False
-    languages: list[Literal["python", "typescript", "tsx"]] = ["python", "typescript", "tsx"]
+    languages: list[Language] = list(SUPPORTED_LANGUAGES)
     ignore_patterns: list[str] | None = None
     rebuild: bool = False
 
@@ -70,7 +73,7 @@ class IndexRequest(BaseModel):
 class SettingsRequest(BaseModel):
     max_commits: int | None = Field(None, ge=1, le=MAX_COMMITS_CAP)
     first_parent: bool | None = None
-    languages: list[Literal["python", "typescript", "tsx"]] | None = None
+    languages: list[Language] | None = None
     ignore_patterns: list[str] | None = None
     storage_cap_mb: int | None = Field(None, ge=10)
     enable_pr_metadata: bool | None = None
@@ -253,7 +256,7 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
             options = IndexOptions(
                 max_commits=req.max_commits,
                 revisions=[f"refs/heads/{b}" for b in plan.branches],
-                languages=tuple(repo.settings.get("languages", ("python", "typescript", "tsx"))),
+                languages=tuple(repo.settings.get("languages", SUPPORTED_LANGUAGES)),
                 ignore_patterns=tuple(DEFAULT_IGNORES)
                 + tuple(repo.settings.get("ignore_patterns") or ()),
             )
@@ -346,7 +349,7 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
             max_commits=s.get("max_commits", 500),
             revisions=s.get("revisions", ["HEAD"]),
             first_parent=s.get("first_parent", False),
-            languages=s.get("languages", ["python", "typescript", "tsx"]),
+            languages=s.get("languages", list(SUPPORTED_LANGUAGES)),
             ignore_patterns=s.get("ignore_patterns"),
         )
         # Fail the request, not the background job, when a branch has gone away.

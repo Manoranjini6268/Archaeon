@@ -61,8 +61,17 @@ TS_GLOBALS = frozenset(
         "encodeURIComponent",
         "decodeURIComponent",
         "structuredClone",
+        "module",
+        "exports",
+        "process",
+        "Buffer",
+        "__dirname",
+        "__filename",
     ]
 )
+# Tried in order when an import omits the extension: ./a -> ./a.ts, ./a.js, ...
+_MODULE_EXTENSIONS = (".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+_INDEX_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx")
 MAX_GRAPH_NODES = 150
 
 
@@ -155,8 +164,8 @@ class _Resolver:
         target = posixpath.normpath(posixpath.join(posixpath.dirname(importer), spec))
         for cand in (
             target,
-            *(target + ext for ext in (".ts", ".tsx", ".d.ts", ".mts", ".cts")),
-            *(f"{target}/index{ext}" for ext in (".ts", ".tsx")),
+            *(target + ext for ext in _MODULE_EXTENSIONS),
+            *(f"{target}/index{ext}" for ext in _INDEX_EXTENSIONS),
         ):
             if cand in self.ts_paths:
                 return cand

@@ -26,7 +26,7 @@ from archaeon.indexing.lineage import (
     store_edges,
 )
 from archaeon.indexing.modules import qualified_name
-from archaeon.parsing import PARSER_VERSION, parse
+from archaeon.parsing import PARSER_VERSION, SUPPORTED_LANGUAGES, parse
 from archaeon.paths import (
     DEFAULT_IGNORES,
     GITLINK_MODE,
@@ -53,7 +53,7 @@ class IndexOptions:
     max_commits: int | None = 500
     revisions: list[str] = field(default_factory=lambda: ["HEAD"])
     first_parent: bool = False
-    languages: tuple[str, ...] = ("python", "typescript", "tsx")
+    languages: tuple[str, ...] = SUPPORTED_LANGUAGES
     ignore_patterns: tuple[str, ...] = DEFAULT_IGNORES
     rebuild: bool = False
 
