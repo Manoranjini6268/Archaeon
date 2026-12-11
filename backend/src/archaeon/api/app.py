@@ -23,8 +23,9 @@ from archaeon.gitio import GitError, GitRepository, NotARepositoryError
 from archaeon.indexing.ingest import IndexOptions, register_repository
 from archaeon.jobs import JobManager
 from archaeon.paths import DEFAULT_IGNORES
+from archaeon.remote import RemoteError, clones_root, is_managed, remove_clone
 from archaeon.services import compare as compare_svc
-from archaeon.services import evidence, export, graph, history, pulls, search
+from archaeon.services import evidence, export, graph, history, pulls, remotes, search
 from archaeon.services.common import BadRequest, NotFound, get_repo, git_for
 from archaeon.storage.db import Database, transaction, utcnow
 
@@ -36,6 +37,21 @@ class ImportRequest(BaseModel):
     path: str
     index: bool = False
     max_commits: int | None = Field(500, ge=1, le=MAX_COMMITS_CAP)
+
+
+class RemotePreviewRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=512)
+
+
+BranchName = Annotated[str, Field(min_length=1, max_length=255, pattern=r"^[A-Za-z0-9._/+@-]+$")]
+
+
+class RemoteImportRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=512)
+    branches: Annotated[list[BranchName], Field(min_length=1, max_length=50)]
+    default_branch: BranchName | None = None
+    max_commits: int | None = Field(500, ge=1, le=MAX_COMMITS_CAP)
+    index: bool = True
 
 
 Revision = Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[^-\s][^\s]*$")]
@@ -148,6 +164,8 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
     )
     app.state.db = db
     app.state.jobs = jobs
+    clones = clones_root(db.path)
+    app.state.clones = clones
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -168,6 +186,10 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
 
     @app.exception_handler(BadRequest)
     async def bad_request(_: Request, exc: BadRequest):
+        return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    @app.exception_handler(RemoteError)
+    async def remote_error(_: Request, exc: RemoteError):
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
     @app.exception_handler(GitError)
@@ -209,6 +231,35 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
             job_id = jobs.submit(rid, IndexOptions(max_commits=req.max_commits))
         return {"repository": get_repo(c, rid).to_dict(), "job_id": job_id}
 
+    @app.post("/api/remote/branches")
+    def remote_branches_preview(req: RemotePreviewRequest, c: Conn):
+        """List a remote repository's branches without downloading its history."""
+        return remotes.preview(c, req.url)
+
+    @app.post("/api/repositories/import-url")
+    def import_url(req: RemoteImportRequest, c: Conn):
+        """Download the chosen branches of a remote into a managed copy and index them."""
+        rid, plan = remotes.import_remote(
+            c,
+            req.url,
+            req.branches,
+            clones,
+            default_branch=req.default_branch,
+            max_commits=req.max_commits,
+        )
+        job_id = None
+        if req.index:
+            repo = get_repo(c, rid)
+            options = IndexOptions(
+                max_commits=req.max_commits,
+                revisions=[f"refs/heads/{b}" for b in plan.branches],
+                languages=tuple(repo.settings.get("languages", ("python", "typescript", "tsx"))),
+                ignore_patterns=tuple(DEFAULT_IGNORES)
+                + tuple(repo.settings.get("ignore_patterns") or ()),
+            )
+            job_id = jobs.submit(rid, options, plan)
+        return {"repository": get_repo(c, rid).to_dict(), "job_id": job_id}
+
     @app.get("/api/repositories/{rid}")
     def repository(rid: int, c: Conn):
         return history.overview(c, rid)
@@ -222,12 +273,21 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
         if not jobs.stop_repository(rid):
             raise HTTPException(409, "an index job for this repository did not stop; retry")
 
+        repo = get_repo(c, rid)
         clear_repository_index(c, rid)
         with transaction(c):
             for table in ("refs", "pull_requests", "index_jobs"):
                 c.execute(f"DELETE FROM {table} WHERE repository_id = ?", (rid,))
             c.execute("DELETE FROM repositories WHERE id = ?", (rid,))
-        return {"deleted": rid}
+        # A downloaded copy belongs to Archaeon; a local folder is never touched.
+        removed_clone = False
+        if repo.source_url and is_managed(repo.path, clones):
+            from archaeon.services.common import _git
+
+            _git.cache_clear()
+            remove_clone(Path(repo.path), clones)
+            removed_clone = True
+        return {"deleted": rid, "removed_clone": removed_clone}
 
     @app.patch("/api/repositories/{rid}/settings")
     def update_settings(rid: int, req: SettingsRequest, c: Conn):
@@ -244,6 +304,13 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
     def branches(rid: int, c: Conn):
         """Branches as they are in the repository now (not as of the last index run)."""
         repo = get_repo(c, rid)
+        warning = None
+        if repo.source_url:
+            try:
+                return remotes.remote_branches(c, rid)
+            except RemoteError as exc:
+                # Offline or signed out: fall back to the branches already downloaded.
+                warning = f"Showing downloaded branches only: {exc}"
         try:
             git = git_for(repo)
             refs = git.refs()
@@ -269,7 +336,7 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
                 }
             )
         out.sort(key=lambda b: (b["kind"] != "branch", not b["current"], b["name"].lower()))
-        return {"head": head, "branches": out}
+        return {"head": head, "branches": out, "remote": False, "warning": warning}
 
     @app.post("/api/repositories/{rid}/index")
     def index(rid: int, c: Conn, req: Annotated[IndexRequest | None, Body()] = None):
@@ -283,9 +350,15 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
             ignore_patterns=s.get("ignore_patterns"),
         )
         # Fail the request, not the background job, when a branch has gone away.
+        # Branches of a downloaded repository are fetched by the job, so they are
+        # checked against the remote there instead.
+        plan = remotes.plan_for(repo, list(req.revisions))
+        fetched_later = {f"refs/heads/{b}" for b in plan.branches} | {"HEAD"} if plan else set()
         git = git_for(repo)
         missing = []
         for rev in req.revisions:
+            if rev in fetched_later:
+                continue
             try:
                 git.resolve(rev)
             except GitError:
@@ -303,7 +376,7 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
         cap = s.get("storage_cap_mb")
         if cap and db.path.exists() and db.path.stat().st_size > cap * 1024 * 1024:
             raise HTTPException(507, f"index database exceeds the configured {cap} MB storage cap")
-        return {"job_id": jobs.submit(rid, options)}
+        return {"job_id": jobs.submit(rid, options, plan)}
 
     @app.get("/api/jobs/{job_id}")
     def job(job_id: int):

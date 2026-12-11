@@ -30,6 +30,7 @@ class RepoInfo:
     is_shallow: bool
     head_ref: str | None
     settings: dict
+    source_url: str | None = None  # set for repositories downloaded from a URL
 
     @property
     def web_base(self) -> str | None:
@@ -46,6 +47,8 @@ class RepoInfo:
             "head_ref": self.head_ref,
             "web_base": self.web_base,
             "settings": self.settings,
+            "source_url": self.source_url,
+            "managed": self.source_url is not None,
         }
 
 
@@ -98,6 +101,7 @@ def get_repo(conn: sqlite3.Connection, repository_id: int) -> RepoInfo:
         is_shallow=bool(row["is_shallow"]),
         head_ref=row["head_ref"],
         settings=json.loads(row["settings"] or "{}"),
+        source_url=row["source_url"] if "source_url" in row.keys() else None,  # noqa: SIM118
     )
 
 
