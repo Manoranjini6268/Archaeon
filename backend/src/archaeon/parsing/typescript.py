@@ -130,6 +130,22 @@ class TypeScriptExtractor:
                 if value is not None and value.type in _FUNCTION_VALUES:
                     kind, name_node = "function", declarators[0].child_by_field_name("name")
                     header_node = value
+        elif ctype == "expression_statement" and scope is None:
+            # CommonJS: exports.name = function ... / module.exports.name = (...) => ...
+            expr = node.named_children[0] if node.named_children else None
+            if expr is not None and expr.type == "assignment_expression":
+                left = expr.child_by_field_name("left")
+                value = expr.child_by_field_name("right")
+                target = _dotted(left, self.source)
+                if (
+                    target is not None
+                    and value is not None
+                    and value.type in _FUNCTION_VALUES
+                    and target.count(".") == (2 if target.startswith("module.") else 1)
+                    and target.startswith(("exports.", "module.exports."))
+                ):
+                    kind, name_node = "function", left.child_by_field_name("property")
+                    header_node = value
         if kind is None or name_node is None:
             return None
         body = header_node.child_by_field_name("body")

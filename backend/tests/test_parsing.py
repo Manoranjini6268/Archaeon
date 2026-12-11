@@ -159,3 +159,18 @@ def test_javascript_extraction():
 def test_require_inside_a_function_is_not_an_import():
     result = parse("javascript", b"function f() { const x = require('./x'); return x; }")
     assert result.imports == []
+
+
+def test_commonjs_exported_functions_are_symbols():
+    src = b"""
+exports.getHotels = async (req, res) => { res.json(await Hotel.find()); };
+module.exports.protect = function (req, res, next) { next(); };
+exports.limit = 5;
+schema.methods.match = async function (p) { return compare(p); };
+"""
+    result = parse("javascript", src)
+    syms = by_name(result)
+    assert set(syms) == {"getHotels", "protect"}
+    assert syms["getHotels"].kind == "function"
+    refs = {(r.scope, r.target) for r in result.refs}
+    assert ("getHotels", "Hotel.find") in refs
