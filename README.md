@@ -5,8 +5,8 @@ evolved: symbol lineage across renames, moves, splits and merges; dependency cha
 between revisions; and evidence-backed answers about why code changed, always pinned
 to immutable commit SHAs.
 
-Status: P0 feature set (PRD R1–R10) implemented and evaluated. Python and
-TypeScript/TSX are supported.
+Status: P0 feature set (PRD R1–R10) implemented and evaluated. Python,
+TypeScript/TSX and JavaScript/JSX are supported.
 
 ## Principles
 
@@ -162,9 +162,14 @@ CI runs the evaluation and uploads the report.
   large rewrites can lose lineage.
 - Dependency resolution is static: dynamic imports, runtime dispatch and
   monkey-patching are reported as unresolved. TypeScript path aliases are not resolved.
+- JavaScript: functions, arrow-function components, classes, methods and CommonJS
+  `exports.name = function` handlers are symbols; anonymous callbacks (such as Express
+  route handlers) and object literals (such as Mongoose schemas) are not. Default
+  exports are matched by name, so `import Card from "./Card"` links to `Card` when the
+  file defines it.
 - Pull-request evidence is GitHub-only and requires network access when enabled.
-- Only Python and TypeScript/TSX are parsed; other files appear in history and search
-  but have no symbols.
+- Only Python, TypeScript/TSX and JavaScript/JSX (`.js`, `.jsx`, `.mjs`, `.cjs`) are
+  parsed; other files appear in history and search but have no symbols.
 
 ## Layout
 
