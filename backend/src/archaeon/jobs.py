@@ -34,9 +34,16 @@ class JobManager:
             )
 
     def submit(
-        self, repository_id: int, options: IndexOptions, fetch: FetchPlan | None = None
+        self,
+        repository_id: int,
+        options: IndexOptions,
+        fetch: FetchPlan | None = None,
+        trigger: str = "manual",
     ) -> int:
-        """Queue an index job; with ``fetch`` the branches are downloaded first."""
+        """Queue an index job; with ``fetch`` the branches are downloaded first.
+
+        ``trigger`` ("manual" or "auto") is kept with the job's options for display.
+        """
         conn = self.db.conn()
         repo = get_repo(conn, repository_id)
         with self._lock:
@@ -49,7 +56,11 @@ class JobManager:
             with transaction(conn):
                 cur = conn.execute(
                     "INSERT INTO index_jobs(repository_id, status, options, created_at) VALUES (?, 'queued', ?, ?)",
-                    (repository_id, options.to_json(), utcnow()),
+                    (
+                        repository_id,
+                        json.dumps(json.loads(options.to_json()) | {"trigger": trigger}),
+                        utcnow(),
+                    ),
                 )
             job_id = int(cur.lastrowid or 0)
             event = threading.Event()

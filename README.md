@@ -79,6 +79,18 @@ Later index runs fetch first, so **Fetch and index new commits** in Index settin
 up new commits, and ticking another branch there downloads it. Removing the repository
 deletes its managed clone; local folders are never deleted.
 
+### Automatic fetch
+
+Tick **Fetch and index new commits automatically** in Index settings (default every 30
+minutes, at least 5) and save. While `archaeon serve` is running, the server then runs
+the same job on that interval: repositories imported from a URL fetch their chosen
+branches first, and local folders are re-indexed in place. Any index run, manual or
+automatic, restarts the interval; a repository whose job is still queued or running is
+skipped; and a run that cannot start (for example, a chosen branch was deleted) is shown
+on the page and tried again one interval later. Nothing runs while the server is
+stopped, and the CLI never fetches on its own. Automatic runs are marked `auto` in
+Recent jobs. The setting is off by default for every repository.
+
 Safety: only `https://` and SSH are accepted (no plain `http://`, `file://` or `ext::`).
 Credentials are never accepted in the URL or stored: private repositories use the
 sign-in Git already has (Git Credential Manager or SSH keys), and Git is never allowed
@@ -124,6 +136,7 @@ for higher rate limits. Responses are cached for seven days.
 | `ARCHAEON_ALLOWED_ROOTS` | `os.pathsep`-separated directories the API may import repositories from |
 | `ARCHAEON_ALLOWED_HOSTS` | Extra `Host` header values accepted by the API (comma-separated) |
 | `ARCHAEON_WEB_DIST` | Serve the workbench from another build directory |
+| `ARCHAEON_AUTO_FETCH_TICK` | Seconds between checks for due automatic fetches (default 30) |
 | `ARCHAEON_EMBEDDINGS=1` | Rerank search with sentence-transformers (`uv sync --extra embeddings`) |
 
 ## Evaluation

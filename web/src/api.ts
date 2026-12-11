@@ -43,6 +43,16 @@ export interface RepoSettings {
   enable_pr_metadata?: boolean;
   /** Revisions whose history is indexed; defaults to ["HEAD"]. */
   revisions?: string[];
+  /** Minutes between automatic fetch-and-index runs; 0 or missing means off. */
+  auto_fetch_minutes?: number;
+}
+
+export interface AutoFetchStatus {
+  minutes: number;
+  enabled: boolean;
+  last_run: { id: number; status: Job["status"]; created_at: string; finished_at: string | null; message: string | null } | null;
+  next_run: string | null;
+  last_error: string | null;
 }
 
 export interface Branch {
@@ -78,6 +88,22 @@ export interface Job {
   created_at: string;
   finished_at: string | null;
   stats?: Record<string, number | boolean>;
+  /** Job options: an object from /api/jobs, a JSON string in the overview's job list. */
+  options?: string | { trigger?: string };
+}
+
+/** Whether a job was started by the automatic fetch timer. */
+export function isAutoJob(job: Job): boolean {
+  const o = job.options;
+  if (!o) return false;
+  if (typeof o === "string") {
+    try {
+      return JSON.parse(o).trigger === "auto";
+    } catch {
+      return false;
+    }
+  }
+  return o.trigger === "auto";
 }
 
 export interface Overview {
@@ -309,6 +335,7 @@ export const api = {
     request<{ repository: Repository; job_id: number | null }>("POST", "/api/repositories/import-url", body),
   deleteRepo: (rid: number) => request<{ deleted: number; removed_clone?: boolean }>("DELETE", `/api/repositories/${rid}`),
   updateSettings: (rid: number, s: RepoSettings) => request<Repository>("PATCH", `/api/repositories/${rid}/settings`, s),
+  autoFetch: (rid: number) => request<AutoFetchStatus>("GET", `/api/repositories/${rid}/auto-fetch`),
   index: (rid: number, body?: Record<string, unknown>) => request<{ job_id: number }>("POST", `/api/repositories/${rid}/index`, body),
   job: (id: number) => request<Job>("GET", `/api/jobs/${id}`),
   cancelJob: (id: number) => request<{ cancelled: boolean }>("POST", `/api/jobs/${id}/cancel`),

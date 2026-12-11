@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from contextlib import asynccontextmanager
 from importlib import resources
 from pathlib import Path
 from typing import Annotated, Literal
@@ -18,7 +19,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
-from archaeon import __version__
+from archaeon import __version__, autofetch
 from archaeon.gitio import GitError, GitRepository, NotARepositoryError
 from archaeon.indexing.ingest import IndexOptions, register_repository
 from archaeon.jobs import JobManager
@@ -78,6 +79,8 @@ class SettingsRequest(BaseModel):
     storage_cap_mb: int | None = Field(None, ge=10)
     enable_pr_metadata: bool | None = None
     revisions: Revisions | None = None
+    # 0 switches automatic fetch-and-index off.
+    auto_fetch_minutes: int | None = Field(None, ge=0, le=autofetch.MAX_MINUTES)
 
 
 class CompareRequest(BaseModel):
@@ -162,11 +165,74 @@ def _allowed_roots() -> list[Path] | None:
 def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
     db = Database(db_path)
     jobs = JobManager(db)
+
+    def start_index(
+        c: sqlite3.Connection, rid: int, req: IndexRequest | None = None, trigger: str = "manual"
+    ) -> int:
+        """Validate and queue an index job; shared by the API and the auto-fetch timer."""
+        repo = get_repo(c, rid)
+        s = repo.settings
+        req = req or IndexRequest(
+            max_commits=s.get("max_commits", 500),
+            revisions=s.get("revisions", ["HEAD"]),
+            first_parent=s.get("first_parent", False),
+            languages=s.get("languages", list(SUPPORTED_LANGUAGES)),
+            ignore_patterns=s.get("ignore_patterns"),
+        )
+        # Fail the request, not the background job, when a branch has gone away.
+        # Branches of a downloaded repository are fetched by the job, so they are
+        # checked against the remote there instead.
+        plan = remotes.plan_for(repo, list(req.revisions))
+        fetched_later = {f"refs/heads/{b}" for b in plan.branches} | {"HEAD"} if plan else set()
+        git = git_for(repo)
+        missing = []
+        for rev in req.revisions:
+            if rev in fetched_later:
+                continue
+            try:
+                git.resolve(rev)
+            except GitError:
+                missing.append(rev)
+        if missing:
+            raise HTTPException(400, f"unknown revision(s): {', '.join(missing)}")
+        options = IndexOptions(
+            max_commits=req.max_commits,
+            revisions=req.revisions,
+            first_parent=req.first_parent,
+            languages=tuple(req.languages),
+            ignore_patterns=tuple(DEFAULT_IGNORES) + tuple(req.ignore_patterns or ()),
+            rebuild=req.rebuild,
+        )
+        cap = s.get("storage_cap_mb")
+        if cap and db.path.exists() and db.path.stat().st_size > cap * 1024 * 1024:
+            raise HTTPException(507, f"index database exceeds the configured {cap} MB storage cap")
+        return jobs.submit(rid, options, plan, trigger)
+
+    fetcher = autofetch.AutoFetcher(
+        db,
+        lambda c, rid: start_index(c, rid, trigger="auto"),
+        tick=float(os.environ.get("ARCHAEON_AUTO_FETCH_TICK", "30")),
+    )
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        # Runs under ``archaeon serve``; the timer stops with the server.
+        fetcher.start()
+        try:
+            yield
+        finally:
+            fetcher.stop()
+
     app = FastAPI(
-        title="Archaeon", version=__version__, docs_url="/api/docs", openapi_url="/api/openapi.json"
+        title="Archaeon",
+        version=__version__,
+        docs_url="/api/docs",
+        openapi_url="/api/openapi.json",
+        lifespan=lifespan,
     )
     app.state.db = db
     app.state.jobs = jobs
+    app.state.autofetch = fetcher
     clones = clones_root(db.path)
     app.state.clones = clones
 
@@ -295,7 +361,15 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
     @app.patch("/api/repositories/{rid}/settings")
     def update_settings(rid: int, req: SettingsRequest, c: Conn):
         repo = get_repo(c, rid)
+        minutes = req.auto_fetch_minutes
+        if minutes is not None and 0 < minutes < autofetch.MIN_MINUTES:
+            raise HTTPException(
+                400, f"automatic fetch runs at most every {autofetch.MIN_MINUTES} minutes"
+            )
         settings = repo.settings | {k: v for k, v in req.model_dump().items() if v is not None}
+        if minutes and not autofetch.interval(repo.settings):
+            # Switched on now: the first automatic run is one interval from now.
+            settings["auto_fetch_since"] = utcnow()
         with transaction(c):
             c.execute(
                 "UPDATE repositories SET settings = ?, updated_at = ? WHERE id = ?",
@@ -343,43 +417,12 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
 
     @app.post("/api/repositories/{rid}/index")
     def index(rid: int, c: Conn, req: Annotated[IndexRequest | None, Body()] = None):
+        return {"job_id": start_index(c, rid, req)}
+
+    @app.get("/api/repositories/{rid}/auto-fetch")
+    def auto_fetch_status(rid: int, c: Conn):
         repo = get_repo(c, rid)
-        s = repo.settings
-        req = req or IndexRequest(
-            max_commits=s.get("max_commits", 500),
-            revisions=s.get("revisions", ["HEAD"]),
-            first_parent=s.get("first_parent", False),
-            languages=s.get("languages", list(SUPPORTED_LANGUAGES)),
-            ignore_patterns=s.get("ignore_patterns"),
-        )
-        # Fail the request, not the background job, when a branch has gone away.
-        # Branches of a downloaded repository are fetched by the job, so they are
-        # checked against the remote there instead.
-        plan = remotes.plan_for(repo, list(req.revisions))
-        fetched_later = {f"refs/heads/{b}" for b in plan.branches} | {"HEAD"} if plan else set()
-        git = git_for(repo)
-        missing = []
-        for rev in req.revisions:
-            if rev in fetched_later:
-                continue
-            try:
-                git.resolve(rev)
-            except GitError:
-                missing.append(rev)
-        if missing:
-            raise HTTPException(400, f"unknown revision(s): {', '.join(missing)}")
-        options = IndexOptions(
-            max_commits=req.max_commits,
-            revisions=req.revisions,
-            first_parent=req.first_parent,
-            languages=tuple(req.languages),
-            ignore_patterns=tuple(DEFAULT_IGNORES) + tuple(req.ignore_patterns or ()),
-            rebuild=req.rebuild,
-        )
-        cap = s.get("storage_cap_mb")
-        if cap and db.path.exists() and db.path.stat().st_size > cap * 1024 * 1024:
-            raise HTTPException(507, f"index database exceeds the configured {cap} MB storage cap")
-        return {"job_id": jobs.submit(rid, options, plan)}
+        return autofetch.status(c, rid, repo.settings, fetcher.errors.get(rid))
 
     @app.get("/api/jobs/{job_id}")
     def job(job_id: int):
