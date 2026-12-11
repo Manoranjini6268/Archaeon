@@ -8,6 +8,7 @@ prompts). Output carrying paths is always requested NUL-delimited (``-z``).
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import subprocess
@@ -133,6 +134,12 @@ class GitRepository:
         except GitError as exc:
             raise NotARepositoryError(f"not a git repository: {self.path}") from exc
         self.git_dir = Path(git_dir)
+        # A path inside a working tree means the whole repository; bare repositories
+        # have no top level and keep their own path.
+        with contextlib.suppress(GitError):
+            top = self._text("rev-parse", "--show-toplevel").strip()
+            if top:
+                self.path = Path(top).resolve()
 
     # -- process plumbing -------------------------------------------------------------
 
@@ -170,6 +177,16 @@ class GitRepository:
 
     def is_shallow(self) -> bool:
         return self._text("rev-parse", "--is-shallow-repository").strip() == "true"
+
+    def shallow_commits(self) -> set[str]:
+        """Commits whose parents were cut off by a shallow clone (``.git/shallow``)."""
+        path = self._text("rev-parse", "--git-path", "shallow").strip()
+        shallow = Path(path) if Path(path).is_absolute() else self.path / path
+        try:
+            text = shallow.read_text(encoding="ascii", errors="ignore")
+        except OSError:
+            return set()
+        return {line.strip() for line in text.splitlines() if is_sha(line.strip())}
 
     def origin_url(self) -> str | None:
         out = self.run("config", "--get", "remote.origin.url", check=False)

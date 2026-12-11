@@ -191,6 +191,7 @@ class Indexer:
         self.stats = IndexStats()
         self._path_ids: dict[str, int] = {}
         self._known_trees: set[str] = set()
+        self._shallow: set[str] = repo.shallow_commits()
 
     # -- public ------------------------------------------------------------------------
 
@@ -202,7 +203,7 @@ class Indexer:
             return self.stats
         self._sync_refs()
 
-        if self.options.rebuild or self._stale_versions():
+        if self.options.rebuild or self._stale_versions() or self._unshallowed():
             clear_repository_index(self.conn, repo_id)
             self.stats.rebuilt = True
 
@@ -292,6 +293,19 @@ class Indexer:
             )
         }
 
+    def _unshallowed(self) -> bool:
+        """True when commits indexed as shallow-clone grafts now have their parents."""
+        rows = self.conn.execute(
+            """
+            SELECT sha FROM commits c
+            WHERE c.repository_id = ? AND c.is_boundary = 1 AND NOT EXISTS (
+                SELECT 1 FROM commit_parents cp
+                WHERE cp.repository_id = c.repository_id AND cp.child_sha = c.sha)
+            """,
+            (self.repo_id,),
+        ).fetchall()
+        return any(r[0] not in self._shallow for r in rows)
+
     def _deepens_history(self, todo: list[CommitInfo]) -> bool:
         shas = [c.sha for c in todo]
         for i in range(0, len(shas), 500):
@@ -321,7 +335,8 @@ class Indexer:
             ).fetchall()
         indexed_parents = {r[0]: r[1] for r in parent_rows}
         generation = 1 + max(indexed_parents.values(), default=0)
-        is_boundary = int(len(indexed_parents) < len(commit.parents))
+        # Missing parents (outside max_commits) or parents removed by a shallow clone.
+        is_boundary = int(len(indexed_parents) < len(commit.parents) or commit.sha in self._shallow)
         conn.execute(
             """
             INSERT INTO commits(repository_id, sha, tree_sha, author_name, author_email,
