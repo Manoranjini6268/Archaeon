@@ -30,23 +30,6 @@ def _wait(client, job_id, timeout=60):
     raise AssertionError("job did not finish")
 
 
-@pytest.fixture
-def remote(repo_builder, monkeypatch, tmp_path):
-    """A repository reachable through a file:// URL, with two branches."""
-    monkeypatch.setenv("ARCHAEON_ALLOW_FILE_REMOTES", "1")
-    monkeypatch.setenv("ARCHAEON_CLONES", str(tmp_path / "clones"))
-    rb = repo_builder
-    rb.write("app/core.py", "def core():\n    return 1\n")
-    rb.commit("Initial")
-    rb.write("app/core.py", "def core():\n    return 2\n")
-    rb.commit("Return two\n\nBecause one was off by one.")
-    rb.git("checkout", "-q", "-b", "feature/extra")
-    rb.write("app/extra.py", "def extra():\n    return 3\n")
-    extra = rb.commit("Add extra")
-    rb.git("checkout", "-q", "main")
-    return rb, rb.path.resolve().as_uri(), extra
-
-
 @pytest.mark.parametrize(
     ("raw", "url", "path"),
     [
