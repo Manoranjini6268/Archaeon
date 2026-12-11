@@ -224,3 +224,43 @@ def test_arrow_function_class_fields_are_methods():
         syms = by_name(parse(language, src))
         assert set(syms) == {"A", "A.handle", "A.render"}, language
         assert syms["A.handle"].kind == "method"
+
+
+def test_anonymous_default_exports_are_named_default():
+    cases = {
+        b"export default function () { a(); }": ("default", "function"),
+        b"export default () => <A />;": ("default", "function"),
+        b"export default class extends B { render() {} }": ("default", "class"),
+        b"module.exports = (req, res) => send(res);": ("default", "function"),
+        b"export default function Named() {}": ("Named", "function"),
+    }
+    for src, (name, kind) in cases.items():
+        syms = by_name(parse("javascript", src))
+        assert name in syms and syms[name].kind == kind, src
+    syms = by_name(parse("javascript", b"export default class extends B { render() {} }"))
+    assert "default.render" in syms
+
+
+def test_functions_in_module_level_objects_are_symbols():
+    src = b"""
+const api = { get(x) { return f(x); }, post: function (y) {}, put: (z) => 3, n: 1,
+  [dynamic]: () => 1, "with-dash": () => 2, nested: { deep() {} } };
+module.exports = { create() {}, remove: async () => {} };
+export default { data() { return load(); } };
+function outer() { const local = { m() {} }; }
+let a = 1, b = { skipped() {} };
+"""
+    syms = by_name(parse("javascript", src))
+    assert set(syms) == {
+        "api.get",
+        "api.post",
+        "api.put",
+        "api.with-dash",
+        "create",
+        "remove",
+        "default.data",
+        "outer",
+    }
+    assert syms["api.get"].name == "get" and syms["api.get"].kind == "function"
+    refs = {(r.scope, r.target) for r in parse("javascript", src).refs}
+    assert ("api.get", "f") in refs and ("default.data", "load") in refs

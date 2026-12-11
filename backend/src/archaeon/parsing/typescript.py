@@ -59,6 +59,11 @@ class TypeScriptExtractor:
         self.source = source
         self.tsx = tsx
         self.result = ParseResult()
+        # Nodes that become symbols because of where they sit, keyed by _key(node):
+        # anonymous default exports, and functions in module-level object literals
+        # (mapped to the object's name, "" when members are named on their own).
+        self._defaults: set[tuple[int, int, str]] = set()
+        self._members: dict[tuple[int, int, str], str] = {}
 
     def run(self) -> ParseResult:
         tree = Parser(_TSX if self.tsx else _TS).parse(self.source)
@@ -82,11 +87,38 @@ class TypeScriptExtractor:
                 if decl is not None:
                     stack.append((decl, current, cur_scope, cur_class, cur_fn))
                     continue
+                value = current.child_by_field_name("value")
+                if value is not None and cur_scope is None and not cur_fn:
+                    if value.type in _FUNCTION_VALUES or value.type == "class":
+                        # export default function () {...} / () => ... / class extends X {}
+                        self._defaults.add(_key(value))
+                        stack.append((value, current, cur_scope, cur_class, cur_fn))
+                        continue
+                    if value.type == "object":
+                        self._register_members(value, "default")
             if ctype == "import_statement":
                 self._import(current, cur_scope)
                 continue
-            if ctype in _VARIABLE_DECLS and cur_scope is None:
+            if ctype in _VARIABLE_DECLS and cur_scope is None and not cur_fn:
                 self._require(current)
+                declarators = [c for c in current.named_children if c.type == "variable_declarator"]
+                if len(declarators) == 1:
+                    value = declarators[0].child_by_field_name("value")
+                    target = declarators[0].child_by_field_name("name")
+                    if (
+                        value is not None
+                        and value.type == "object"
+                        and target is not None
+                        and target.type == "identifier"
+                    ):
+                        self._register_members(value, text(target, self.source))
+            if ctype == "expression_statement" and cur_scope is None and not cur_fn:
+                expr = current.named_children[0] if current.named_children else None
+                if expr is not None and expr.type == "assignment_expression":
+                    value = expr.child_by_field_name("right")
+                    left = _dotted(expr.child_by_field_name("left"), self.source)
+                    if value is not None and value.type == "object" and left == "module.exports":
+                        self._register_members(value, "")
             if ctype == "decorator" and current.parent is not None:
                 self._decorator(current, cur_scope)
                 continue
@@ -125,9 +157,30 @@ class TypeScriptExtractor:
         body: Node | None = None
         header_node = node
         assigned: tuple[str, str | None] | None = None  # (local name, parent) for obj.x = fn
+        fixed_name: str | None = None  # a name that does not come from name_node
         if in_function:
             return None
-        if ctype in _FUNCTION_DECLS:
+        key = _key(node)
+        if key in self._defaults:
+            kind = "class" if ctype == "class" else "function"
+            name_node = node.child_by_field_name("name")
+            if name_node is None:
+                fixed_name, name_node = "default", node
+        elif key in self._members:
+            prefix = self._members[key]
+            key_node = node.child_by_field_name("name" if ctype == "method_definition" else "key")
+            value = node if ctype == "method_definition" else node.child_by_field_name("value")
+            member = _property_name(key_node, self.source)
+            if (
+                member is not None
+                and value is not None
+                and (ctype == "method_definition" or value.type in _FUNCTION_VALUES)
+            ):
+                kind, name_node, header_node = "function", key_node, value
+                fixed_name = member
+                if prefix:
+                    assigned = (f"{prefix}.{member}", None)
+        elif ctype in _FUNCTION_DECLS:
             kind, name_node, body = "function", node.child_by_field_name("name"), None
         elif ctype in _CLASS_DECLS:
             kind, name_node = "class", node.child_by_field_name("name")
@@ -162,21 +215,23 @@ class TypeScriptExtractor:
                     _dotted(left, self.source) == "module.exports"
                     and value is not None
                     and value.type in _FUNCTION_VALUES
-                    and value.child_by_field_name("name") is not None
                 ):
-                    # module.exports = function handler(req, res) { ... }
+                    # module.exports = function handler() {...}; anonymous ones are the
+                    # module's default export, as with export default.
                     kind, name_node, header_node = (
                         "function",
                         value.child_by_field_name("name"),
                         value,
                     )
+                    if name_node is None:
+                        fixed_name, name_node = "default", value
                     assigned = None
                 else:
                     assigned = None
         if kind is None or name_node is None:
             return None
         body = header_node.child_by_field_name("body")
-        name = text(name_node, self.source)
+        name = fixed_name if fixed_name is not None else text(name_node, self.source)
         local = f"{scope}.{name}" if scope else name
         if assigned is not None:
             local, scope = assigned
@@ -223,6 +278,12 @@ class TypeScriptExtractor:
         # visit that expression itself, not only its children.
         inner = body.children if body.type in ("statement_block", "class_body") else [body]
         return [(c, c, local, local if is_class else class_scope, not is_class) for c in inner]
+
+    def _register_members(self, obj: Node, prefix: str) -> None:
+        """Mark the function members of a module-level object literal as symbols."""
+        for member in obj.named_children:
+            if member.type in ("pair", "method_definition"):
+                self._members[_key(member)] = prefix
 
     def _decorator(self, node: Node, scope: str | None) -> None:
         for expr in node.named_children:
@@ -301,6 +362,21 @@ class TypeScriptExtractor:
                         self.result.imports.append(
                             ImportDef(module, 0, name, alias if alias != name else None, line, None)
                         )
+
+
+def _key(node: Node) -> tuple[int, int, str]:
+    return (node.start_byte, node.end_byte, node.type)
+
+
+def _property_name(node: Node | None, source: bytes) -> str | None:
+    """Name of an object key: get, "get", but not computed keys like [name]."""
+    if node is None:
+        return None
+    if node.type in ("property_identifier", "identifier"):
+        return text(node, source)
+    if node.type == "string":
+        return _string_value(node, source) or None
+    return None
 
 
 def _assigned_function(target: str | None) -> tuple[str, str | None] | None:

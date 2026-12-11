@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from archaeon.parsing.base import ImportDef, ParseResult, RefDef, SymbolDef
 
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 SUPPORTED_LANGUAGES = ("python", "typescript", "tsx", "javascript")
 
 
