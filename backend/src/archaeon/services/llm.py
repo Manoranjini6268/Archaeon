@@ -1,23 +1,28 @@
-"""Optional answer synthesis with a local model (Ollama) or Claude (BYOK).
+"""Optional answer synthesis with an OpenAI model.
 
 Safety rules:
-- Nothing is sent unless the request enables a model explicitly. The remote provider
-  additionally requires ``allow_remote=True`` because evidence contains source text.
+- Nothing is sent unless the request enables a model explicitly, and also sets
+  ``allow_remote=True``, because evidence contains source text.
 - Evidence is wrapped as untrusted data; the system prompt forbids following it.
 - Per-run limits cap evidence size and output tokens.
 - Output must be JSON with claims citing evidence labels; the caller validates them.
+
+The API key comes from ``OPENAI_API_KEY`` or from the ``.env`` file named by
+``ARCHAEON_ENV_FILE`` (``archaeon serve --env-file``). It is read when needed and
+never stored in the index or returned by the API.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import urllib.error
 import urllib.request
+from pathlib import Path
 
-DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
-DEFAULT_OLLAMA_MODEL = "llama3.1"
-DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"
+DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 MAX_INPUT_CHARS = 24_000
 MAX_OUTPUT_TOKENS = 4_000
 
@@ -87,20 +92,64 @@ def build_prompt(question: str, gathered: dict, baseline: dict) -> str:
     )
 
 
+def read_env_file(path: str | os.PathLike | None) -> dict[str, str]:
+    """Parse KEY=VALUE lines of a .env file (comments, ``export`` and quotes allowed)."""
+    if not path:
+        return {}
+    try:
+        text = Path(path).read_text(encoding="utf-8-sig")
+    except OSError:
+        return {}
+    values: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        name = name.removeprefix("export ").strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        values[name] = value
+    return values
+
+
+def _setting(name: str) -> str | None:
+    """Environment variable first, then the configured .env file."""
+    value = os.environ.get(name)
+    if value:
+        return value
+    return read_env_file(os.environ.get("ARCHAEON_ENV_FILE")).get(name) or None
+
+
+def openai_status() -> dict:
+    """What the UI may know about the model setup: never the key itself."""
+    return {
+        "provider": "openai",
+        "configured": bool(_setting("OPENAI_API_KEY")),
+        "default_model": _default_model(),
+        "key_source": "environment"
+        if os.environ.get("OPENAI_API_KEY")
+        else ("env_file" if _setting("OPENAI_API_KEY") else None),
+    }
+
+
+def _default_model() -> str:
+    model = _setting("ARCHAEON_OPENAI_MODEL") or DEFAULT_OPENAI_MODEL
+    return model.removeprefix("openai/")
+
+
 def synthesize(question: str, gathered: dict, baseline: dict, options: dict) -> dict:
-    provider = options.get("provider", "ollama")
+    provider = options.get("provider", "openai")
+    if provider != "openai":
+        return {"ok": False, "error": f"unknown provider {provider!r}"}
+    if not options.get("allow_remote"):
+        return {"ok": False, "error": "sending evidence to OpenAI requires allow_remote approval"}
     prompt = build_prompt(question, gathered, baseline)
     try:
-        if provider == "anthropic":
-            if not options.get("allow_remote"):
-                return {
-                    "ok": False,
-                    "error": "remote provider requires explicit allow_remote approval",
-                }
-            return _anthropic(prompt, options)
-        if provider == "ollama":
-            return _ollama(prompt, options)
-        return {"ok": False, "error": f"unknown provider {provider!r}"}
+        return _openai(prompt, options)
     except Exception as exc:  # provider failures fall back to the deterministic answer
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
@@ -112,69 +161,56 @@ def _parse(text: str) -> dict:
     return data
 
 
-def _anthropic(prompt: str, options: dict) -> dict:
-    try:
-        import anthropic
-    except ImportError:
+def _openai(prompt: str, options: dict) -> dict:
+    key = _setting("OPENAI_API_KEY")
+    if not key:
         return {
             "ok": False,
-            "error": "install the 'assistant' extra to use Claude (pip install archaeon[assistant])",
+            "error": "no OpenAI key: set OPENAI_API_KEY or start the server with --env-file",
         }
-    model = options.get("model") or os.environ.get("ARCHAEON_CLAUDE_MODEL", DEFAULT_CLAUDE_MODEL)
+    base = (_setting("OPENAI_BASE_URL") or DEFAULT_OPENAI_BASE_URL).rstrip("/")
+    if not base.startswith("https://") and not base.startswith(
+        ("http://127.0.0.1", "http://localhost")
+    ):
+        return {"ok": False, "error": "OPENAI_BASE_URL must use https"}
+    model = (options.get("model") or _default_model()).removeprefix("openai/")
     max_tokens = min(
         int(options.get("max_output_tokens", MAX_OUTPUT_TOKENS)), MAX_OUTPUT_TOKENS * 4
     )
-    client = anthropic.Anthropic()  # ANTHROPIC_API_KEY or an `ant auth login` profile
-    response = client.beta.messages.create(
-        model=model,
-        max_tokens=max_tokens,
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
-        system=SYSTEM_PROMPT,
-        output_config={
-            "effort": options.get("effort", "medium"),
-            "format": {"type": "json_schema", "schema": ANSWER_SCHEMA},
-        },
-        messages=[{"role": "user", "content": prompt}],
-    )
-    if response.stop_reason == "refusal":
-        return {"ok": False, "error": "model declined the request"}
-    if response.stop_reason == "max_tokens":
-        return {"ok": False, "error": "model output hit the token limit"}
-    text = next((b.text for b in response.content if b.type == "text"), "")
-    data = _parse(text)
-    return {"ok": True, "provider": "anthropic", "model": response.model, **data}
-
-
-def _ollama(prompt: str, options: dict) -> dict:
-    base = options.get("url") or os.environ.get("ARCHAEON_OLLAMA_URL", DEFAULT_OLLAMA_URL)
-    if not base.startswith(
-        ("http://127.0.0.1", "http://localhost", "http://[::1]")
-    ) and not options.get("allow_remote"):
-        return {
-            "ok": False,
-            "error": "non-local Ollama URL requires explicit allow_remote approval",
-        }
-    model = options.get("model") or os.environ.get("ARCHAEON_OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL)
     body = json.dumps(
         {
             "model": model,
-            "stream": False,
-            "format": ANSWER_SCHEMA,
-            "options": {"temperature": 0, "num_predict": MAX_OUTPUT_TOKENS},
+            "max_completion_tokens": max_tokens,
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
             ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "evidence_answer", "strict": True, "schema": ANSWER_SCHEMA},
+            },
         }
     ).encode()
-    req = urllib.request.Request(  # noqa: S310 - URL is local or explicitly approved
-        base.rstrip("/") + "/api/chat", data=body, headers={"Content-Type": "application/json"}
+    req = urllib.request.Request(  # noqa: S310 - https (or local) base URL checked above
+        base + "/chat/completions",
+        data=body,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
     )
     try:
         with urllib.request.urlopen(req, timeout=float(options.get("timeout", 120))) as resp:  # noqa: S310
             payload = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        with contextlib.suppress(ValueError, AttributeError):
+            detail = json.loads(exc.read()).get("error", {}).get("message", "")
+        return {"ok": False, "error": f"OpenAI returned HTTP {exc.code}: {detail[:200]}"}
     except urllib.error.URLError as exc:
-        return {"ok": False, "error": f"Ollama unavailable at {base}: {exc.reason}"}
-    data = _parse(payload["message"]["content"])
-    return {"ok": True, "provider": "ollama", "model": model, **data}
+        return {"ok": False, "error": f"OpenAI unreachable: {exc.reason}"}
+    choice = payload["choices"][0]
+    message = choice.get("message") or {}
+    if message.get("refusal"):
+        return {"ok": False, "error": "model declined the request"}
+    if choice.get("finish_reason") == "length":
+        return {"ok": False, "error": "model output hit the token limit"}
+    data = _parse(message.get("content") or "")
+    return {"ok": True, "provider": "openai", "model": payload.get("model", model), **data}

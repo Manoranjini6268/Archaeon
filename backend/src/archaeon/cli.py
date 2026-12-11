@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Annotated
@@ -67,6 +68,23 @@ def main(
     if version:
         typer.echo(__version__)
         raise typer.Exit()
+
+
+EnvFileOpt = Annotated[
+    Path | None,
+    typer.Option(
+        "--env-file",
+        help="Read OPENAI_API_KEY (and OPENAI_BASE_URL, ARCHAEON_OPENAI_MODEL) from this .env file.",
+        exists=True,
+        dir_okay=False,
+    ),
+]
+
+
+def _use_env_file(path: Path | None) -> None:
+    """Point the model provider at a .env file; the key itself is read only when needed."""
+    if path is not None:
+        os.environ["ARCHAEON_ENV_FILE"] = str(path.resolve())
 
 
 @app.command()
@@ -214,12 +232,14 @@ def ask(
     question: str,
     rev: Annotated[str | None, typer.Option("--rev")] = None,
     symbol: Annotated[str | None, typer.Option(help="Subject symbol name.")] = None,
-    model: Annotated[
-        str | None, typer.Option(help="Synthesize with 'ollama' or 'anthropic'.")
-    ] = None,
-    allow_remote: Annotated[
-        bool, typer.Option(help="Approve sending evidence to a remote model provider.")
+    synthesize: Annotated[
+        bool, typer.Option("--synthesize", help="Write the answer with an OpenAI model.")
     ] = False,
+    model: Annotated[str | None, typer.Option(help="OpenAI model (default gpt-6-luna).")] = None,
+    allow_remote: Annotated[
+        bool, typer.Option(help="Approve sending evidence excerpts to OpenAI.")
+    ] = False,
+    env_file: EnvFileOpt = None,
     repo: RepoOpt = Path("."),
     db: DbOpt = None,
     as_json: JsonOpt = False,
@@ -234,9 +254,11 @@ def ask(
             if len(matches) != 1:
                 raise BadRequest(f"symbol {symbol!r} matched {len(matches)} definitions")
             version_id = matches[0]["version_id"]
+        _use_env_file(env_file)
         options = {
-            "enabled": bool(model),
-            "provider": model or "ollama",
+            "enabled": synthesize,
+            "provider": "openai",
+            "model": model,
             "allow_remote": allow_remote,
         }
         data = evidence.answer_question(conn, rid, question, rev, version_id, model=options)
@@ -351,8 +373,10 @@ def serve(
     host: str = "127.0.0.1",
     port: int = 8765,
     db: DbOpt = None,
+    env_file: EnvFileOpt = None,
 ) -> None:
     """Run the local workbench API (and UI, when built)."""
+    _use_env_file(env_file)
     import uvicorn
 
     from archaeon.api import create_app

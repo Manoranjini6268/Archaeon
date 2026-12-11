@@ -244,7 +244,7 @@ export interface Answer {
 
 export interface ModelOptions {
   enabled: boolean;
-  provider: "ollama" | "anthropic";
+  provider: "openai";
   model?: string;
   allow_remote: boolean;
 }
@@ -285,6 +285,7 @@ export const api = {
   repositories: () => request<Repository[]>("GET", "/api/repositories"),
   importRepo: (path: string, index: boolean, max_commits: number) =>
     request<{ repository: Repository; job_id: number | null }>("POST", "/api/repositories/import", { path, index, max_commits }),
+  modelStatus: () => request<{ provider: string; configured: boolean; default_model: string; key_source: string | null }>("GET", "/api/model"),
   overview: (rid: number) => request<Overview>("GET", `/api/repositories/${rid}`),
   branches: (rid: number) => request<{ head: string | null; branches: Branch[] }>("GET", `/api/repositories/${rid}/branches`),
   deleteRepo: (rid: number) => request<{ deleted: number }>("DELETE", `/api/repositories/${rid}`),

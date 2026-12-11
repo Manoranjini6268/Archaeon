@@ -21,9 +21,9 @@ reason at all.
   change over a merge that brought it in.
 - **Undocumented is an answer.** When no cited text states a reason, the status is
   `undocumented` and the answer says so instead of inferring one.
-- **Models are optional and constrained.** A local Ollama model or the Anthropic API
-  can rewrite the answer from the same evidence only. Remote providers require an
-  explicit `allow_remote`; evidence is marked untrusted in the prompt; the output must
+- **Models are optional and constrained.** An OpenAI model can rewrite the answer from
+  the same evidence only. Sending evidence requires an explicit `allow_remote`; the key
+  is read from the environment or a named `.env` file at request time and never stored; evidence is marked untrusted in the prompt; the output must
   follow a JSON schema; claims citing unknown labels are dropped; any failure falls
   back to the deterministic answer.
 

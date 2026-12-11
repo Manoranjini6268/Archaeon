@@ -111,9 +111,12 @@ export function EvidenceDesk() {
   const [usePr, setUsePr] = useState(false);
   const [model, setModel] = useState<ModelOptions>(() => {
     try {
-      return { enabled: false, provider: "ollama", allow_remote: false, ...JSON.parse(localStorage.getItem("archaeon.model") ?? "{}") };
+      const saved = JSON.parse(localStorage.getItem("archaeon.model") ?? "{}");
+      // Older versions saved other providers and their model names; keep only the switches.
+      const sameProvider = saved.provider === "openai";
+      return { enabled: !!saved.enabled, allow_remote: sameProvider && !!saved.allow_remote, model: sameProvider ? saved.model : undefined, provider: "openai" };
     } catch {
-      return { enabled: false, provider: "ollama", allow_remote: false };
+      return { enabled: false, provider: "openai", allow_remote: false };
     }
   });
   const [searchText, setSearchText] = useState("");
@@ -121,6 +124,7 @@ export function EvidenceDesk() {
     setModel(m);
     localStorage.setItem("archaeon.model", JSON.stringify(m));
   };
+  const modelStatus = useQuery({ queryKey: ["model-status"], queryFn: api.modelStatus, staleTime: 60_000 });
   const subject = useQuery({ queryKey: ["symbol", repo, app.symbol], queryFn: () => api.symbol(repo!, app.symbol!), enabled: repo !== null && app.symbol !== null });
   const ask = useMutation({
     mutationFn: (q: string) => api.ask(repo!, q, app.rev ?? undefined, scoped && app.symbol !== null ? app.symbol : undefined, model, usePr),
@@ -167,21 +171,19 @@ export function EvidenceDesk() {
           <label className="check"><input type="checkbox" checked={model.enabled} onChange={(e) => updateModel({ ...model, enabled: e.target.checked })} /> Synthesize with a model</label>
           {model.enabled && (
             <>
-              <select value={model.provider} onChange={(e) => updateModel({ ...model, provider: e.target.value as ModelOptions["provider"] })} aria-label="Model provider">
-                <option value="ollama">Ollama (local)</option>
-                <option value="anthropic">Anthropic (remote)</option>
-              </select>
-              <input placeholder={model.provider === "ollama" ? "llama3.1" : "claude-opus-5-5"} value={model.model ?? ""} onChange={(e) => updateModel({ ...model, model: e.target.value || undefined })} aria-label="Model name" style={{ width: 160 }} />
-              {model.provider === "anthropic" && (
-                <label className="check"><input type="checkbox" checked={model.allow_remote} onChange={(e) => updateModel({ ...model, allow_remote: e.target.checked })} /> Send evidence to a remote model</label>
-              )}
+              <span className="muted">OpenAI</span>
+              <input placeholder={modelStatus.data?.default_model ?? "gpt-6-luna"} value={model.model ?? ""} onChange={(e) => updateModel({ ...model, model: e.target.value.trim() || undefined })} aria-label="OpenAI model" style={{ width: 160 }} />
+              <label className="check"><input type="checkbox" checked={model.allow_remote} onChange={(e) => updateModel({ ...model, allow_remote: e.target.checked })} /> Send evidence excerpts to OpenAI</label>
             </>
           )}
           <span className="spacer" style={{ flex: 1 }} />
           <button className="primary" disabled={!question.trim() || ask.isPending}>{ask.isPending ? "Gathering evidence…" : "Ask (Ctrl+Enter)"}</button>
         </div>
-        {model.enabled && model.provider === "anthropic" && !model.allow_remote && (
-          <div className="notice small">Remote synthesis is off until you allow sending evidence excerpts to Anthropic; the deterministic answer is used instead.</div>
+        {model.enabled && modelStatus.data && !modelStatus.data.configured && (
+          <div className="notice small">No OpenAI key is configured. Start the server with <span className="mono">--env-file path/to/.env</span> or set <span className="mono">OPENAI_API_KEY</span>; until then the deterministic answer is used.</div>
+        )}
+        {model.enabled && modelStatus.data?.configured && !model.allow_remote && (
+          <div className="notice small">Model synthesis is off until you allow sending evidence excerpts to OpenAI; the deterministic answer is used instead.</div>
         )}
       </form>
       <ErrorBox error={ask.error} />

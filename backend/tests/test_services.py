@@ -153,7 +153,7 @@ def test_remote_model_requires_approval(indexed):
         conn,
         rid,
         "Why was strict validation added?",
-        model={"enabled": True, "provider": "anthropic"},
+        model={"enabled": True, "provider": "openai"},
     )
     assert ans["synthesizer"]["type"] == "deterministic"
     assert "allow_remote" in ans["synthesizer"]["fallback_reason"]

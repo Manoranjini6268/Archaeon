@@ -79,11 +79,10 @@ class SearchRequest(BaseModel):
 
 class ModelOptions(BaseModel):
     enabled: bool = False
-    provider: Literal["ollama", "anthropic"] = "ollama"
-    model: str | None = None
+    provider: Literal["openai"] = "openai"
+    model: str | None = Field(None, max_length=100, pattern=r"^[A-Za-z0-9._:/-]+$")
     allow_remote: bool = False
     max_output_tokens: int = Field(4000, ge=256, le=16000)
-    url: str | None = None
 
 
 class QuestionRequest(BaseModel):
@@ -178,6 +177,13 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
     @app.get("/api/health")
     def health():
         return {"status": "ok", "version": __version__}
+
+    @app.get("/api/model")
+    def model_status():
+        """Whether answer synthesis is available; never includes the key."""
+        from archaeon.services.llm import openai_status
+
+        return openai_status()
 
     @app.get("/api/repositories")
     def repositories(c: Conn):

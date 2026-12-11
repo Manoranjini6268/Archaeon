@@ -73,12 +73,14 @@ with `npm run dev` in `web/`; it proxies `/api` to `127.0.0.1:8765`.
 The deterministic answer is always available. To have a model rewrite it from the same
 evidence (claims citing unknown evidence are removed):
 
-- **Ollama (local):** run Ollama and choose it in the evidence desk or pass
-  `--model ollama`. `ARCHAEON_OLLAMA_URL` and `ARCHAEON_OLLAMA_MODEL` override the
-  defaults.
-- **Anthropic (remote):** `uv sync --extra assistant`, set `ANTHROPIC_API_KEY`, choose
-  it and explicitly allow sending evidence (`--model anthropic --allow-remote`). The
-  default model is `claude-opus-5-5` (`ARCHAEON_CLAUDE_MODEL` overrides it).
+- **OpenAI:** give the server a key, either as `OPENAI_API_KEY` or from an existing
+  `.env` file: `uv run archaeon serve --env-file path/to/.env`. Then tick
+  "Synthesize with a model" and "Send evidence excerpts to OpenAI" in the evidence
+  desk, or use `archaeon ask "..." --synthesize --allow-remote --env-file path/to/.env`.
+  The default model is `gpt-6-luna`; `ARCHAEON_OPENAI_MODEL` (in the environment or the
+  `.env` file) or the model box overrides it, and `OPENAI_BASE_URL` points at a
+  compatible endpoint. The key is read when a question is asked and is never stored in
+  the index or returned by the API.
 
 Pull-request metadata (titles and descriptions of PRs that contain a commit) can be
 fetched from GitHub per repository when enabled in index settings; set `GITHUB_TOKEN`
