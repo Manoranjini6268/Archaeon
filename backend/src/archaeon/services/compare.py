@@ -31,6 +31,40 @@ def _source(reader, cache: dict[str, bytes], row: sqlite3.Row) -> list[str]:
     return text.splitlines()
 
 
+def _lineage_links(
+    conn: sqlite3.Connection, rid: int, commits: set[str], start: list[int]
+) -> dict[int, set[int]]:
+    """Versions reachable from each start version through one-to-one lineage edges
+    (high or medium confidence, not splits or merges) recorded in ``commits``."""
+    if not commits or not start:
+        return {}
+    forward: dict[int, set[int]] = defaultdict(set)
+    rows = conn.execute(
+        "SELECT commit_sha, from_version, to_version FROM lineage_edges "
+        "WHERE repository_id = ? AND kind NOT IN ('split', 'merged') "
+        "AND confidence IN ('high', 'medium') AND ambiguous = 0",
+        (rid,),
+    )
+    for sha, frm, to in rows:
+        if sha in commits and frm != to:
+            forward[frm].add(to)
+    out: dict[int, set[int]] = {}
+    for v in start:
+        seen = {v}
+        frontier = [v]
+        while frontier:
+            nxt = []
+            for x in frontier:
+                for y in forward.get(x, ()):
+                    if y not in seen:
+                        seen.add(y)
+                        nxt.append(y)
+            frontier = nxt
+        seen.discard(v)
+        out[v] = seen
+    return out
+
+
 def compare(
     conn: sqlite3.Connection,
     rid: int,
@@ -46,6 +80,19 @@ def compare(
 
     def in_scope(p: str) -> bool:
         return path is None or p == path or p.startswith(path.rstrip("/") + "/")
+
+    base_anc = ancestors(conn, rid, base)
+    head_anc = ancestors(conn, rid, head)
+    if base == head:
+        relation = "same"
+    elif base in head_anc:
+        relation = "ancestor"
+    elif head in base_anc:
+        relation = "descendant"
+    else:
+        relation = "diverged"
+    # Commits reachable from the newer side only (head side unless head is older).
+    between = base_anc - head_anc if relation == "descendant" else head_anc - base_anc
 
     base_rows = [r for r in symbols_at(conn, rid, base) if in_scope(r["path"])]
     head_rows = [r for r in symbols_at(conn, rid, head) if in_scope(r["path"])]
@@ -111,6 +158,32 @@ def compare(
             pairs.append((r, h, "moved_modified"))
         else:
             removed.append(r)
+    # Recorded lineage across the commits in between catches renames and moves combined
+    # with edits that the structural passes above cannot pair.
+    if removed and unmatched_head and relation == "ancestor":
+        links = _lineage_links(conn, rid, between, [r["version_id"] for r in removed])
+        head_by_version = {h["version_id"]: h for h in unmatched_head.values()}
+        still_removed = []
+        for r in removed:
+            hits = [
+                head_by_version[v]
+                for v in links.get(r["version_id"], ())
+                if v in head_by_version
+                and (head_by_version[v]["path"], head_by_version[v]["local_name"]) in unmatched_head
+            ]
+            if len(hits) != 1:
+                still_removed.append(r)
+                continue
+            h = hits[0]
+            unmatched_head.pop((h["path"], h["local_name"]))
+            if h["path"] != r["path"]:
+                status = "moved_modified"
+            elif h["local_name"] != r["local_name"]:
+                status = "renamed"
+            else:
+                status = "modified"
+            pairs.append((r, h, status))
+        removed = still_removed
     added = list(unmatched_head.values())
 
     changed = [p for p in pairs if p[2] != "unchanged"]
@@ -139,6 +212,7 @@ def compare(
 
     # Dependency edges, with base names mapped through detected moves/renames.
     rename_map = {b["qualified_name"]: h["qualified_name"] for b, h, _ in pairs}
+    rename_map.update(renamed_to)  # module-level edges use file paths
     base_edges = edge_keys(conn, rid, base)
     head_edges = edge_keys(conn, rid, head)
     mapped_base = {(rename_map.get(s, s), rename_map.get(t, t), ty) for s, t, ty in base_edges}
@@ -150,12 +224,6 @@ def compare(
         ]
         return out[:MAX_LISTED]
 
-    base_anc = ancestors(conn, rid, base)
-    head_anc = ancestors(conn, rid, head)
-    between = head_anc - base_anc
-    relation = (
-        "ancestor" if base in head_anc else ("descendant" if head in base_anc else "diverged")
-    )
     counts = defaultdict(int)
     for _, _, status in pairs:
         counts[status] += 1

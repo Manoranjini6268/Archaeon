@@ -106,7 +106,7 @@ class Generator:
         for module, funcs in self.modules.items():
             imports = sorted({(m, t) for f in funcs for m, t in f.calls if m != module})
             header = "".join(f"from {PKG}.{m} import {t}\n" for m, t in imports)
-            if module == "report":
+            if module in ("report", "reporting"):
                 header = "import json\n" + header
             text = (
                 header + ("\n\n" if header else "") + "\n\n".join(f.render(module) for f in funcs)
