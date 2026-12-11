@@ -166,6 +166,9 @@ class TypeScriptExtractor:
                 for arg in args.named_children if args is not None else ():
                     if arg.type == "identifier":
                         self._ref(cur_scope, text(arg, self.source), "uses", arg)
+                    elif cur_scope in self._route_names:
+                        # app.use("/api/auth", require("./routes/auth"))
+                        self._inline_require(arg, cur_scope)
             elif ctype in ("jsx_opening_element", "jsx_self_closing_element"):
                 # <Card /> or <Auth.Provider>: components start with a capital letter.
                 target = _dotted(current.child_by_field_name("name"), self.source)
@@ -233,7 +236,7 @@ class TypeScriptExtractor:
                     header_node = value
         elif ctype == "expression_statement" and scope is None:
             expr = node.named_children[0] if node.named_children else None
-            route = self._route(expr)
+            route = self._route(expr) if _top_level(node) else None
             if route is not None:
                 return self._route_symbol(node, route)
             if expr is not None and expr.type == "assignment_expression":
@@ -315,6 +318,8 @@ class TypeScriptExtractor:
         return [(c, c, local, local if is_class else class_scope, not is_class) for c in inner]
 
     def _note_routers(self, node: Node) -> None:
+        if not _top_level(node):
+            return  # var app = express() inside a describe() callback is not the module's
         for decl in node.named_children:
             if decl.type != "variable_declarator":
                 continue
@@ -370,6 +375,16 @@ class TypeScriptExtractor:
                 return None
             return [method], path, handler
         return None
+
+    def _inline_require(self, node: Node, scope: str) -> None:
+        module = _required_module(node, self.source)
+        if module is None:
+            return
+        # A name no code can use, bound to the module like const x = require(...).
+        alias = f"require#{len(self.result.imports)}"
+        line = node.start_point[0] + 1
+        self.result.imports.append(ImportDef(module, 0, None, alias, line, None))
+        self._ref(scope, alias, "uses", node)
 
     def _is_router(self, node: Node | None) -> bool:
         return (
@@ -594,6 +609,14 @@ def _assigned_function(target: str | None) -> tuple[str, str | None] | None:
     if "prototype" in parts or len(parts) > 3:
         return None
     return target, None
+
+
+def _top_level(node: Node) -> bool:
+    """A statement of the file itself, not of a callback (describe(..., () => {...}))."""
+    parent = node.parent
+    if parent is not None and parent.type == "export_statement":
+        parent = parent.parent
+    return parent is None or parent.type == "program"
 
 
 def _route_path(node: Node | None, source: bytes) -> str | None:

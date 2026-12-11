@@ -329,6 +329,10 @@ router.route("/x").get(getHotels).delete(protect, (req, res) => res.send("ok"));
 axios.get("/api/hotels", config);
 router.get("/", getHotels);
 function setup(api) { api.get("/inner", getHotels); }
+describe("app", () => {
+  const app = express();
+  app.get("/in-a-test", getHotels);
+});
 """
     result = parse("javascript", src)
     routes = {s.local_name: s for s in result.symbols if s.kind == "route"}

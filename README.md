@@ -200,10 +200,12 @@ CI runs the evaluation and uploads the report.
   `router.route("/x").get(…).post(…)` is a symbol of kind `route`, named `GET /hotels`
   or `GET|POST /x` (a repeat of the same route in one file gets ` (2)`). Its
   dependencies are the handlers and middleware it names and the calls inside inline
-  handlers; `app.use("/api", routes)` links to the mounted routes file. Only literal
+  handlers; `app.use("/api", routes)` and `app.use("/api", require("./routes"))` link
+  to the mounted routes file. Only top-level statements with literal
   paths starting with `/`, on a variable created at module level by a call
   (`express()`, `express.Router()`, `new Hono()`), count, so `axios.get(url)` is not a
-  route. Routes registered inside functions are not symbols, and mount prefixes are
+  route. Routes registered inside functions or callbacks (such as a test's
+  `describe(...)`) are not symbols, and mount prefixes are
   not added to the paths of the routes they mount.
 - Pull-request evidence is GitHub-only and requires network access when enabled.
 - Only Python, TypeScript/TSX and JavaScript/JSX (`.js`, `.jsx`, `.mjs`, `.cjs`) are

@@ -76,6 +76,7 @@ def test_javascript_repository_symbols_and_imports(repo_builder, tmp_path):
         "const app = express();\n"
         "app.use(express.json());\n"
         'app.use("/api/hotels", hotels);\n'
+        'app.use("/api/bookings", require("./routes/bookings"));\n'
         'app.get("port");\n',
     )
     rb.write(
@@ -153,6 +154,7 @@ def test_javascript_repository_symbols_and_imports(repo_builder, tmp_path):
         "server/routes/hotels:GET /": "route",
         "server/routes/hotels:GET /:id": "route",
         "server:USE /api/hotels": "route",
+        "server:USE /api/bookings": "route",
     }, routes
     assert ("uses", "server/controllers/booking:book") in linked("server/routes/bookings:POST /")
     assert ("uses", "server/controllers/hotel:list") in linked("server/routes/hotels:GET /")
@@ -175,3 +177,9 @@ def test_javascript_repository_symbols_and_imports(repo_builder, tmp_path):
     assert not any(
         str(symbols["server/routes/hotels:GET /"]["version_id"]) in e["target"] for e in g["edges"]
     )
+    g = graph.neighborhood(
+        conn, rid, sha, str(symbols["server:USE /api/bookings"]["version_id"]), depth=1
+    )
+    assert ("uses", "m:server/routes/bookings.js") in {
+        (e["type"], e["target"]) for e in g["edges"] if e["resolved"]
+    }, g["edges"]
