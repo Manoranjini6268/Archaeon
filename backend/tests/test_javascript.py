@@ -57,6 +57,32 @@ def test_javascript_repository_symbols_and_imports(repo_builder, tmp_path):
         'const Hotel = require("../models/Hotel");\n'
         "exports.list = async (req, res) => { res.json(await Hotel.find()); };\n",
     )
+    rb.write(
+        "server/routes/hotels.js",
+        'const express = require("express");\n'
+        'const { list } = require("../controllers/hotel");\n'
+        'const Hotel = require("../models/Hotel");\n'
+        "const router = express.Router();\n"
+        'router.get("/", list);\n'
+        'router.get("/:id", async (req, res) => {\n'
+        "  res.json(await Hotel.findById(req.params.id));\n"
+        "});\n"
+        "module.exports = router;\n",
+    )
+    rb.write(
+        "server/index.js",
+        'const express = require("express");\n'
+        'const hotels = require("./routes/hotels");\n'
+        "const app = express();\n"
+        "app.use(express.json());\n"
+        'app.use("/api/hotels", hotels);\n'
+        'app.use("/api/bookings", require("./routes/bookings"));\n'
+        'app.get("port");\n',
+    )
+    rb.write(
+        "client/src/routes.js",
+        'import hotels from "../../server/routes/hotels";\nexport function mount() { return hotels; }\n',
+    )
     rb.write("client/dist/app.min.js", "function ignored(){}\n")
     sha = rb.commit("Add booking app")
 
@@ -120,3 +146,40 @@ def test_javascript_repository_symbols_and_imports(repo_builder, tmp_path):
     imports = {(e["source"], e["target"]) for e in overview["edges"] if e["type"] == "imports"}
     assert ("m:server/controllers/booking.js", "m:server/utils/price.js") in imports
     assert ("m:client/src/App.jsx", "m:client/src/components/Card.jsx") in imports
+
+    # Route registrations are symbols whose dependencies are their handlers.
+    routes = {q: s["kind"] for q, s in symbols.items() if s["kind"] == "route"}
+    assert routes == {
+        "server/routes/bookings:POST /": "route",
+        "server/routes/hotels:GET /": "route",
+        "server/routes/hotels:GET /:id": "route",
+        "server:USE /api/hotels": "route",
+        "server:USE /api/bookings": "route",
+    }, routes
+    assert ("uses", "server/controllers/booking:book") in linked("server/routes/bookings:POST /")
+    assert ("uses", "server/controllers/hotel:list") in linked("server/routes/hotels:GET /")
+    g = graph.neighborhood(
+        conn, rid, sha, str(symbols["server/routes/hotels:GET /:id"]["version_id"]), depth=1
+    )
+    targets = {(e["type"], e["target"]) for e in g["edges"] if e["resolved"]}
+    assert ("calls", "m:server/models/Hotel.js") in targets, g["edges"]
+    assert not any("res.json" in e["target"] or "req." in e["target"] for e in g["edges"])
+    g = graph.neighborhood(
+        conn, rid, sha, str(symbols["server:USE /api/hotels"]["version_id"]), depth=1
+    )
+    assert ("uses", "m:server/routes/hotels.js") in {
+        (e["type"], e["target"]) for e in g["edges"] if e["resolved"]
+    }, g["edges"]
+    # A default import of a routes file is the module, not one of its routes.
+    g = graph.neighborhood(
+        conn, rid, sha, str(symbols["client/src/routes:mount"]["version_id"]), depth=1
+    )
+    assert not any(
+        str(symbols["server/routes/hotels:GET /"]["version_id"]) in e["target"] for e in g["edges"]
+    )
+    g = graph.neighborhood(
+        conn, rid, sha, str(symbols["server:USE /api/bookings"]["version_id"]), depth=1
+    )
+    assert ("uses", "m:server/routes/bookings.js") in {
+        (e["type"], e["target"]) for e in g["edges"] if e["resolved"]
+    }, g["edges"]

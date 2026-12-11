@@ -32,6 +32,10 @@ _TYPE_DECLS = {"interface_declaration": "interface", "type_alias_declaration": "
 _FUNCTION_VALUES = {"arrow_function", "function_expression", "function"}
 _VARIABLE_DECLS = {"lexical_declaration", "variable_declaration"}
 _FIELD_DECLS = {"public_field_definition", "field_definition"}
+# router.get("/path", ...) and friends (Express, Fastify, Koa router, Hono).
+_ROUTE_VERBS = frozenset(
+    {"get", "post", "put", "patch", "delete", "del", "options", "head", "all", "use"}
+)
 
 
 def _dotted(node: Node | None, source: bytes) -> str | None:
@@ -68,6 +72,10 @@ class TypeScriptExtractor:
         # dependencies: per function symbol, and plain module-level variables.
         self._locals: dict[str, set[str]] = {}
         self._module_vars: set[str] = set()
+        # Module-level variables made by calling something (express(), Router(), new Hono()):
+        # the objects routes are registered on.
+        self._routers: set[str] = set()
+        self._route_names: dict[str, int] = {}
 
     def run(self) -> ParseResult:
         tree = Parser(_TSX if self.tsx else _TS).parse(self.source)
@@ -122,6 +130,7 @@ class TypeScriptExtractor:
             if ctype in _VARIABLE_DECLS and cur_scope is None and not cur_fn:
                 self._require(current)
                 self._note_module_vars(current)
+                self._note_routers(current)
                 declarators = [c for c in current.named_children if c.type == "variable_declarator"]
                 if len(declarators) == 1:
                     value = declarators[0].child_by_field_name("value")
@@ -157,6 +166,9 @@ class TypeScriptExtractor:
                 for arg in args.named_children if args is not None else ():
                     if arg.type == "identifier":
                         self._ref(cur_scope, text(arg, self.source), "uses", arg)
+                    elif cur_scope in self._route_names:
+                        # app.use("/api/auth", require("./routes/auth"))
+                        self._inline_require(arg, cur_scope)
             elif ctype in ("jsx_opening_element", "jsx_self_closing_element"):
                 # <Card /> or <Auth.Provider>: components start with a capital letter.
                 target = _dotted(current.child_by_field_name("name"), self.source)
@@ -224,6 +236,9 @@ class TypeScriptExtractor:
                     header_node = value
         elif ctype == "expression_statement" and scope is None:
             expr = node.named_children[0] if node.named_children else None
+            route = self._route(expr) if _top_level(node) else None
+            if route is not None:
+                return self._route_symbol(node, route)
             if expr is not None and expr.type == "assignment_expression":
                 left = expr.child_by_field_name("left")
                 value = expr.child_by_field_name("right")
@@ -301,6 +316,119 @@ class TypeScriptExtractor:
         # visit that expression itself, not only its children.
         inner = body.children if body.type in ("statement_block", "class_body") else [body]
         return [(c, c, local, local if is_class else class_scope, not is_class) for c in inner]
+
+    def _note_routers(self, node: Node) -> None:
+        if not _top_level(node):
+            return  # var app = express() inside a describe() callback is not the module's
+        for decl in node.named_children:
+            if decl.type != "variable_declarator":
+                continue
+            target = decl.child_by_field_name("name")
+            value = decl.child_by_field_name("value")
+            while value is not None and value.type == "await_expression":
+                value = value.named_children[0] if value.named_children else None
+            if (
+                target is not None
+                and target.type == "identifier"
+                and value is not None
+                and value.type in ("call_expression", "new_expression")
+                and _required_module(value, self.source) is None
+            ):
+                self._routers.add(text(target, self.source))
+
+    def _route(self, expr: Node | None) -> tuple[list[str], str, Node | None] | None:
+        """(verbs, path, inline handler) for a module-level route registration, else None.
+
+        Matches ``router.get("/p", ...handlers)`` and
+        ``router.route("/p").get(...).post(...)`` where ``router`` was made by a call at
+        module level, so ``axios.get(url)`` and ``app.get("port")`` are not routes.
+        """
+        verbs: list[str] = []
+        handler: Node | None = None
+        node = expr
+        while node is not None and node.type == "call_expression":
+            fn = node.child_by_field_name("function")
+            args = node.child_by_field_name("arguments")
+            if fn is None or fn.type != "member_expression" or args is None:
+                return None
+            method = text(fn.child_by_field_name("property"), self.source)
+            receiver = fn.child_by_field_name("object")
+            values = args.named_children
+            inline = [a for a in values if a.type in _FUNCTION_VALUES]
+            if inline and handler is None:
+                handler = inline[-1]
+            if method == "route" and verbs:
+                path = _route_path(values[0] if len(values) == 1 else None, self.source)
+                if path is None or not self._is_router(receiver):
+                    return None
+                return list(reversed(verbs)), path, handler
+            if method not in _ROUTE_VERBS:
+                return None
+            if receiver is not None and receiver.type == "call_expression":
+                if not values:  # chained .get(handler) after .route("/p")
+                    return None
+                verbs.append(method)
+                node = receiver
+                continue
+            path = _route_path(values[0] if values else None, self.source)
+            if verbs or path is None or len(values) < 2 or not self._is_router(receiver):
+                return None
+            return [method], path, handler
+        return None
+
+    def _inline_require(self, node: Node, scope: str) -> None:
+        module = _required_module(node, self.source)
+        if module is None:
+            return
+        # A name no code can use, bound to the module like const x = require(...).
+        alias = f"require#{len(self.result.imports)}"
+        line = node.start_point[0] + 1
+        self.result.imports.append(ImportDef(module, 0, None, alias, line, None))
+        self._ref(scope, alias, "uses", node)
+
+    def _is_router(self, node: Node | None) -> bool:
+        return (
+            node is not None
+            and node.type == "identifier"
+            and text(node, self.source) in (self._routers)
+        )
+
+    def _route_symbol(
+        self, node: Node, route: tuple[list[str], str, Node | None]
+    ) -> list[tuple[Node, Node, str | None, str | None, bool]]:
+        verbs, path, handler = route
+        name = f"{'|'.join(v.upper() for v in verbs)} {path}"
+        seen = self._route_names.get(name, 0) + 1
+        self._route_names[name] = seen
+        if seen > 1:  # the same route registered again in this file
+            name = f"{name} ({seen})"
+        body = handler.child_by_field_name("body") if handler is not None else None
+        header_end = body.start_byte if body is not None else node.end_byte
+        signature = squash(self.source[node.start_byte : header_end].decode("utf-8", "replace"))
+        span = self.source[node.start_byte : node.end_byte]
+        tokens = leaf_tokens(node, self.source, _COMMENTS)
+        self.result.symbols.append(
+            SymbolDef(
+                local_name=name,
+                name=name,
+                kind="route",
+                parent_name=None,
+                start_line=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                start_byte=node.start_byte,
+                end_byte=node.end_byte,
+                signature=signature.rstrip("{ ").rstrip(),
+                docstring=None,
+                body_hash=sha1(span),
+                shape_hash=shape_hash(tokens, name),
+                tokens=tokens,
+                has_error=node.has_error,
+            )
+        )
+        # Handler parameters (req, res, next) and their locals are not dependencies;
+        # middleware and handlers passed by name are.
+        self._locals[name] = _bound_names(node, self.source)
+        return [(c, c, name, None, True) for c in node.children]
 
     def _note_module_vars(self, node: Node) -> None:
         """Module-level variables holding plain values (router, api client, schema)."""
@@ -481,6 +609,29 @@ def _assigned_function(target: str | None) -> tuple[str, str | None] | None:
     if "prototype" in parts or len(parts) > 3:
         return None
     return target, None
+
+
+def _top_level(node: Node) -> bool:
+    """A statement of the file itself, not of a callback (describe(..., () => {...}))."""
+    parent = node.parent
+    if parent is not None and parent.type == "export_statement":
+        parent = parent.parent
+    return parent is None or parent.type == "program"
+
+
+def _route_path(node: Node | None, source: bytes) -> str | None:
+    """A route's path when it is a literal string ("/hotels/:id"), else None."""
+    if node is None:
+        return None
+    if node.type == "template_string" and not any(
+        c.type == "template_substitution" for c in node.named_children
+    ):
+        value = text(node, source)[1:-1]
+    elif node.type == "string":
+        value = _string_value(node, source)
+    else:
+        return None
+    return value if value.startswith("/") or value == "*" else None
 
 
 def _required_module(node: Node | None, source: bytes) -> str | None:

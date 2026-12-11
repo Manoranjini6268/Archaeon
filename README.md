@@ -51,6 +51,12 @@ uv sync
 uv run archaeon serve            # http://127.0.0.1:8765
 ```
 
+After pulling new code, `archaeon serve` notices when the UI source in `web/` is newer
+than the built workbench and runs `npm run build` first (this needs `npm ci` to have
+been run once). If it cannot, it says so and serves the previous build; `--no-build`
+skips the check. Installed packages, and a build chosen with `ARCHAEON_WEB_DIST`, are
+served as they are.
+
 Open the workbench, add a repository by local folder path or by URL, and indexing
 starts in the background. Everything can also be done from the CLI:
 
@@ -190,6 +196,17 @@ CI runs the evaluation and uploads the report.
   through parameters and local variables (`setData()`, `e.preventDefault()`,
   `res.json()`) are not dependencies, and a call on an imported module that is not one
   of its symbols (`Hotel.find()` on a Mongoose model) links to that module's file.
+- Routes: a module-level `router.get("/hotels", …)` or
+  `router.route("/x").get(…).post(…)` is a symbol of kind `route`, named `GET /hotels`
+  or `GET|POST /x` (a repeat of the same route in one file gets ` (2)`). Its
+  dependencies are the handlers and middleware it names and the calls inside inline
+  handlers; `app.use("/api", routes)` and `app.use("/api", require("./routes"))` link
+  to the mounted routes file. Only top-level statements with literal
+  paths starting with `/`, on a variable created at module level by a call
+  (`express()`, `express.Router()`, `new Hono()`), count, so `axios.get(url)` is not a
+  route. Routes registered inside functions or callbacks (such as a test's
+  `describe(...)`) are not symbols, and mount prefixes are
+  not added to the paths of the routes they mount.
 - Pull-request evidence is GitHub-only and requires network access when enabled.
 - Only Python, TypeScript/TSX and JavaScript/JSX (`.js`, `.jsx`, `.mjs`, `.cjs`) are
   parsed; other files appear in history and search but have no symbols.

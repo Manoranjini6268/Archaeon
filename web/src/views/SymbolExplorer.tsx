@@ -125,7 +125,7 @@ export function SymbolExplorer() {
             <input data-search placeholder="Search names (/)" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Symbol filter" />
             <select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Kind filter">
               <option value="">All kinds</option>
-              {["function", "method", "class", "interface", "type"].map((k) => <option key={k}>{k}</option>)}
+              {["function", "method", "class", "route", "interface", "type"].map((k) => <option key={k}>{k}</option>)}
             </select>
           </div>
           <div className="scroll" style={{ flex: 1 }}>
