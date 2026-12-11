@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import cytoscape from "cytoscape";
 import type { Graph } from "../api";
 
@@ -6,9 +6,27 @@ function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || "#888";
 }
 
+/** Changes whenever the effective colour theme changes, so canvas colours can be re-read. */
+function useThemeVersion(): number {
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    const bump = () => setVersion((v) => v + 1);
+    const observer = new MutationObserver(bump);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    media.addEventListener("change", bump);
+    return () => {
+      observer.disconnect();
+      media.removeEventListener("change", bump);
+    };
+  }, []);
+  return version;
+}
+
 /** Dependency neighbourhood rendered with Cytoscape (breadth-first layout from the root). */
 export function GraphView({ graph, onSelect, tall }: { graph: Graph; onSelect?: (versionId: number) => void; tall?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
+  const themeVersion = useThemeVersion();
   useEffect(() => {
     if (!host.current) return;
     const accent = cssVar("--accent");
@@ -36,12 +54,19 @@ export function GraphView({ graph, onSelect, tall }: { graph: Graph; onSelect?: 
         ? { name: "breadthfirst", roots: [graph.root], directed: true, spacingFactor: 1.1, padding: 10 }
         : { name: "cose", animate: false, padding: 10 },
       wheelSensitivity: 0.3,
+      minZoom: 0.2,
+      maxZoom: 3,
     });
+    // fit() zooms a one- or two-node graph until it fills the panel; keep labels readable.
+    if (cy.zoom() > 1.2) {
+      cy.zoom(1.2);
+      cy.center();
+    }
     cy.on("tap", "node", (evt) => {
       const vid = evt.target.data("vid");
       if (vid && onSelect) onSelect(Number(vid));
     });
     return () => cy.destroy();
-  }, [graph, onSelect]);
+  }, [graph, onSelect, themeVersion]);
   return <div className={`graph-host${tall ? " tall" : ""}`} ref={host} role="img" aria-label="Dependency graph" />;
 }

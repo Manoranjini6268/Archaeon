@@ -107,7 +107,7 @@ export function Dashboard() {
           <div className="muted small">to</div>
           <div>{when(o.commits.last_authored)}</div>
           <div className="small muted" style={{ marginTop: 8 }}>
-            Coverage: {o.coverage_complete ? <Badge kind="high">complete</Badge> : <Badge kind="medium">partial</Badge>}
+            Coverage: {o.coverage_complete ? <Badge kind="high">complete</Badge> : <Badge kind="medium">{o.commits.indexed ? "partial" : "not indexed"}</Badge>}
           </div>
         </div>
         <div className="panel">

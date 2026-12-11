@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import { EditorState, RangeSetBuilder, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, lineNumbers, type DecorationSet } from "@codemirror/view";
-import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { tags as t } from "@lezer/highlight";
 import { python } from "@codemirror/lang-python";
 import { javascript } from "@codemirror/lang-javascript";
 import { MergeView } from "@codemirror/merge";
@@ -13,11 +14,23 @@ function languageFor(lang: string | null | undefined): Extension {
   return [];
 }
 
-const base = (lang: string | null | undefined): Extension[] => [
+// Colours come from CSS variables so the same style works in light and dark themes.
+const highlightStyle = HighlightStyle.define([
+  { tag: [t.keyword, t.controlKeyword, t.definitionKeyword, t.moduleKeyword, t.operatorKeyword], color: "var(--code-keyword)" },
+  { tag: [t.string, t.special(t.string), t.regexp], color: "var(--code-string)" },
+  { tag: [t.number, t.bool, t.null, t.atom], color: "var(--code-number)" },
+  { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: "var(--code-comment)", fontStyle: "italic" },
+  { tag: [t.function(t.definition(t.variableName)), t.definition(t.className), t.function(t.propertyName)], color: "var(--code-def)" },
+  { tag: [t.typeName, t.className, t.namespace], color: "var(--code-type)" },
+  { tag: [t.meta, t.annotation], color: "var(--code-meta)" },
+  { tag: [t.tagName, t.attributeName], color: "var(--code-type)" },
+]);
+
+const base = (lang: string | null | undefined, numbers = true): Extension[] => [
   EditorState.readOnly.of(true),
   EditorView.editable.of(false),
-  lineNumbers(),
-  syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+  numbers ? lineNumbers() : [],
+  syntaxHighlighting(highlightStyle),
   languageFor(lang),
   EditorView.theme({ "&": { backgroundColor: "var(--panel)", color: "var(--text)" }, ".cm-gutters": { backgroundColor: "var(--panel-2)", color: "var(--muted)", border: "none" } }),
 ];
@@ -34,7 +47,7 @@ export function CodeView({ code, language, span, firstLine = 1 }: { code: string
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!host.current) return;
-    const exts = [...base(language), lineNumbers({ formatNumber: (n) => String(n + firstLine - 1) })];
+    const exts = [...base(language, false), lineNumbers({ formatNumber: (n) => String(n + firstLine - 1) })];
     let state = EditorState.create({ doc: code, extensions: exts });
     if (span) {
       const deco = highlight(state.doc, span.start_line - firstLine + 1, span.end_line - firstLine + 1);

@@ -7,6 +7,8 @@
   --muted: #6b6a64;
   --accent: #2f5d8a;
   --accent-soft: #e3ecf5;
+  --code-keyword: #8a3ab9; --code-string: #2f7d32; --code-number: #b35900; --code-comment: #6b7280;
+  --code-def: #1f5fa8; --code-type: #0f7b8a; --code-meta: #a0522d;
   --add: #2e7d4f;
   --add-bg: #e6f4ea;
   --del: #b3402e;
@@ -29,6 +31,8 @@
     --muted: #9a988f;
     --accent: #7fa8d1;
     --accent-soft: #233344;
+    --code-keyword: #d19df0; --code-string: #9fd58f; --code-number: #f0b072; --code-comment: #8b95a3;
+    --code-def: #82b8f0; --code-type: #6fd3d8; --code-meta: #e0a07a;
     --add: #6cc28f;
     --add-bg: #1d3326;
     --del: #e5866f;
@@ -47,6 +51,8 @@
     --muted: #9a988f;
     --accent: #7fa8d1;
     --accent-soft: #233344;
+    --code-keyword: #d19df0; --code-string: #9fd58f; --code-number: #f0b072; --code-comment: #8b95a3;
+    --code-def: #82b8f0; --code-type: #6fd3d8; --code-meta: #e0a07a;
     --add: #6cc28f;
     --add-bg: #1d3326;
     --del: #e5866f;
@@ -83,7 +89,11 @@ button.link { background: none; border: none; padding: 0; color: var(--accent); 
   border-bottom: 1px solid var(--border); background: var(--panel);
 }
 .brand { font-weight: 700; letter-spacing: .02em; }
+.brand { white-space: nowrap; }
 .brand small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+.topbar select { min-width: 0; max-width: 100%; flex-shrink: 1; }
+.topbar select[aria-label="Repository"] { min-width: 120px; }
+@media (max-width: 1000px) { .brand small { display: none; } }
 .topbar .spacer { flex: 1; }
 .sidebar { border-right: 1px solid var(--border); background: var(--panel); width: 200px; padding: 8px; overflow: auto; }
 .sidebar.collapsed { width: 44px; }
@@ -153,7 +163,8 @@ button.link { background: none; border: none; padding: 0; color: var(--accent); 
 .dag svg { display: block; }
 .dag .row-hit { cursor: pointer; }
 .dag .row-hit:hover rect.bg { fill: var(--panel-2); }
-.dag .selected rect.bg { fill: var(--accent-soft); }
+.dag .selected rect.bg { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1; }
+.dag .selected text { font-weight: 600; }
 
 .claims li { margin-bottom: 6px; }
 .cite { font-family: var(--mono); font-size: 11px; background: var(--accent-soft); color: var(--accent); border: none; border-radius: 4px; padding: 0 4px; margin-left: 2px; cursor: pointer; }
