@@ -122,3 +122,40 @@ def test_typescript_extraction():
     assert ("g", "h", "call") in refs
     assert ("arrow", "k", "call") in refs
     assert any(r.kind == "decorates" and r.target == "Dec" for r in result.refs)
+
+
+JS = b"""
+const express = require("express");
+const { Router, json: parseJson } = require("express");
+const User = require("./models/User");
+import React, { useState } from "react";
+var legacy = function (a) { return a + 1; };
+const Home = () => { const [x, setX] = useState(0); return <div onClick={() => setX(x + 1)}>{x}</div>; };
+class Room extends Base { book(n) { return save(n); } }
+async function getRooms(req, res) { res.json(await Room.find()); }
+module.exports = { getRooms };
+"""
+
+
+def test_javascript_extraction():
+    result = parse("javascript", JS)
+    assert result.error_count == 0
+    syms = by_name(result)
+    assert set(syms) == {"legacy", "Home", "Room", "Room.book", "getRooms"}
+    assert syms["Home"].kind == "function"
+    assert syms["Room.book"].kind == "method"
+    imports = {(i.module, i.name, i.alias) for i in result.imports}
+    assert ("express", None, "express") in imports
+    assert ("express", "Router", None) in imports
+    assert ("express", "json", "parseJson") in imports
+    assert ("./models/User", None, "User") in imports
+    assert ("react", "default", "React") in imports
+    refs = {(r.scope, r.target, r.kind) for r in result.refs}
+    assert ("Room", "Base", "inherits") in refs
+    assert ("Room.book", "save", "call") in refs
+    assert ("Home", "useState", "call") in refs
+
+
+def test_require_inside_a_function_is_not_an_import():
+    result = parse("javascript", b"function f() { const x = require('./x'); return x; }")
+    assert result.imports == []

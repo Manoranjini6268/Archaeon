@@ -1,4 +1,8 @@
-"""TypeScript / TSX symbol, import and reference extraction with Tree-sitter."""
+"""TypeScript, TSX and JavaScript symbol, import and reference extraction with Tree-sitter.
+
+JavaScript (including JSX) is parsed with the TSX grammar, which accepts plain JavaScript.
+CommonJS ``require`` calls at module level are recorded as imports.
+"""
 
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ _FUNCTION_DECLS = {"function_declaration", "generator_function_declaration"}
 _CLASS_DECLS = {"class_declaration", "abstract_class_declaration"}
 _TYPE_DECLS = {"interface_declaration": "interface", "type_alias_declaration": "type"}
 _FUNCTION_VALUES = {"arrow_function", "function_expression", "function"}
+_VARIABLE_DECLS = {"lexical_declaration", "variable_declaration"}
 
 
 def _dotted(node: Node | None, source: bytes) -> str | None:
@@ -79,6 +84,8 @@ class TypeScriptExtractor:
             if ctype == "import_statement":
                 self._import(current, cur_scope)
                 continue
+            if ctype in _VARIABLE_DECLS and cur_scope is None:
+                self._require(current)
             if ctype == "decorator" and current.parent is not None:
                 self._decorator(current, cur_scope)
                 continue
@@ -116,7 +123,7 @@ class TypeScriptExtractor:
             kind, name_node = "method", node.child_by_field_name("name")
         elif ctype in _TYPE_DECLS:
             kind, name_node = _TYPE_DECLS[ctype], node.child_by_field_name("name")
-        elif ctype == "lexical_declaration" and scope is None:
+        elif ctype in _VARIABLE_DECLS and scope is None:
             declarators = [c for c in node.named_children if c.type == "variable_declarator"]
             if len(declarators) == 1:
                 value = declarators[0].child_by_field_name("value")
@@ -217,6 +224,55 @@ class TypeScriptExtractor:
                     name = text(spec.child_by_field_name("name"), self.source)
                     alias = text(spec.child_by_field_name("alias"), self.source) or None
                     self.result.imports.append(ImportDef(module, 0, name, alias, line, scope))
+
+    def _require(self, node: Node) -> None:
+        """``const x = require("m")`` and ``const { a, b: c } = require("m")``."""
+        line = node.start_point[0] + 1
+        for decl in node.named_children:
+            if decl.type != "variable_declarator":
+                continue
+            module = _required_module(decl.child_by_field_name("value"), self.source)
+            if module is None:
+                continue
+            target = decl.child_by_field_name("name")
+            if target is None:
+                continue
+            if target.type == "identifier":
+                self.result.imports.append(
+                    ImportDef(module, 0, None, text(target, self.source), line, None)
+                )
+            elif target.type == "object_pattern":
+                for prop in target.named_children:
+                    if prop.type == "shorthand_property_identifier_pattern":
+                        name = text(prop, self.source)
+                        self.result.imports.append(ImportDef(module, 0, name, None, line, None))
+                    elif prop.type == "pair_pattern":
+                        key = prop.child_by_field_name("key")
+                        value = prop.child_by_field_name("value")
+                        if key is None or value is None or value.type != "identifier":
+                            continue
+                        name, alias = text(key, self.source), text(value, self.source)
+                        self.result.imports.append(
+                            ImportDef(module, 0, name, alias if alias != name else None, line, None)
+                        )
+
+
+def _required_module(node: Node | None, source: bytes) -> str | None:
+    """The module named by a plain ``require("m")`` call, else None."""
+    if node is None or node.type != "call_expression":
+        return None
+    fn = node.child_by_field_name("function")
+    if fn is None or fn.type != "identifier" or text(fn, source) != "require":
+        return None
+    args = node.child_by_field_name("arguments")
+    strings = [c for c in args.named_children if c.type == "string"] if args else []
+    if len(strings) != 1 or len(args.named_children) != 1:
+        return None
+    return _string_value(strings[0], source) or None
+
+
+def parse_javascript(source: bytes) -> ParseResult:
+    return TypeScriptExtractor(source, tsx=True).run()
 
 
 def parse_typescript(source: bytes, tsx: bool = False) -> ParseResult:
