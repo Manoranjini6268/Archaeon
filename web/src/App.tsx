@@ -157,7 +157,8 @@ export function App() {
       </nav>
       <div className="work">
         {app.view !== "settings" && <StrataRuler />}
-        <main className="main">{views[app.view]}</main>
+        {/* Atlas, Symbol explorer and Compare are pane workspaces that fill the area edge to edge. */}
+        <main className={`main${["atlas", "symbols", "compare"].includes(app.view) && app.repo !== null ? " workspace" : ""}`}>{views[app.view]}</main>
       </div>
       <footer className="status">
         {overview.data ? (
