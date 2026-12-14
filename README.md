@@ -129,6 +129,33 @@ evidence (claims citing unknown evidence are removed):
   compatible endpoint. The key is read when a question is asked and is never stored in
   the index or returned by the API.
 
+### Tracing tokens and cost with Langfuse
+
+Every synthesized answer can be sent to [Langfuse](https://langfuse.com) as a trace with
+one generation: model, latency, input/output tokens (cached and reasoning tokens split
+out) and cost, plus failed calls marked as errors. It is off until a Langfuse host and
+project keys are set, in the environment or the `--env-file`:
+
+```
+LANGFUSE_HOST=http://localhost:3100        # or LANGFUSE_BASE_URL; https, or http only for this machine
+LANGFUSE_PUBLIC_KEY=pk-lf-...
+LANGFUSE_SECRET_KEY=sk-lf-...
+# Optional: price the model yourself (US$ per million tokens), for models Langfuse does not know
+ARCHAEON_PRICE_INPUT_PER_MTOK=2
+ARCHAEON_PRICE_OUTPUT_PER_MTOK=10
+# Optional: keep the prompt and answer out of traces (tokens and cost are still sent)
+ARCHAEON_LANGFUSE_CONTENT=0
+```
+
+Without the price settings, Langfuse calculates cost from its own model price list; a
+model it does not list shows tokens with no cost until you add it under the project's
+**Settings → Models** or set the prices above. Traces are sent from a background thread
+and a Langfuse outage never affects answers. Traces include the evidence sent to the
+model, so point `LANGFUSE_HOST` at a self-hosted Langfuse unless you are happy for that
+text to leave the machine; there is no default host. `GET /api/model` reports whether
+tracing is on (never the keys), and each answer's `synthesizer` carries the token usage
+and the trace id.
+
 Pull-request metadata (titles and descriptions of PRs that contain a commit) can be
 fetched from GitHub per repository when enabled in index settings; set `GITHUB_TOKEN`
 for higher rate limits. Responses are cached for seven days.

@@ -590,11 +590,14 @@ def answer_question(
                 "type": synthesized["provider"],
                 "model": synthesized["model"],
                 "validation": problems,
+                "usage": synthesized.get("usage"),
+                "trace_id": synthesized.get("trace_id"),
             }
         else:
             result["synthesizer"] = {
                 "type": "deterministic",
                 "fallback_reason": synthesized.get("error"),
+                "trace_id": synthesized.get("trace_id"),
             }
     repo: RepoInfo = gathered["repository"]
     return {

@@ -19,6 +19,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from datetime import UTC, datetime
 from pathlib import Path
 
 DEFAULT_OPENAI_MODEL = "gpt-6-luna"
@@ -148,10 +149,37 @@ def synthesize(question: str, gathered: dict, baseline: dict, options: dict) -> 
     if not options.get("allow_remote"):
         return {"ok": False, "error": "sending evidence to OpenAI requires allow_remote approval"}
     prompt = build_prompt(question, gathered, baseline)
+    call: dict = {}
     try:
-        return _openai(prompt, options)
+        result = _openai(prompt, options, call)
     except Exception as exc:  # provider failures fall back to the deterministic answer
-        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    if call:  # a request was sent: trace it, failed or not
+        _trace(question, call, result, len(gathered["evidence"]))
+    return result
+
+
+def _trace(question: str, call: dict, result: dict, evidence_count: int) -> None:
+    from archaeon.services import tracing
+
+    ok = result.get("ok")
+    output = (
+        {k: result.get(k) for k in ("answer", "abstain", "claims", "uncertainty")} if ok else None
+    )
+    trace_id = tracing.record_generation(
+        question=question,
+        model=result.get("model") or call["model"],
+        messages=call["messages"],
+        output=output,
+        usage=call.get("usage"),
+        start=call["start"],
+        end=call.get("end") or datetime.now(UTC),
+        model_parameters={"max_completion_tokens": call["max_tokens"]},
+        error=None if ok else result.get("error"),
+        metadata={"evidence_items": evidence_count},
+    )
+    if trace_id:
+        result["trace_id"] = trace_id
 
 
 def _parse(text: str) -> dict:
@@ -161,7 +189,9 @@ def _parse(text: str) -> dict:
     return data
 
 
-def _openai(prompt: str, options: dict) -> dict:
+def _openai(prompt: str, options: dict, call: dict | None = None) -> dict:
+    """Call the chat completions API; ``call`` is filled in once a request is sent."""
+    call = {} if call is None else call
     key = _setting("OPENAI_API_KEY")
     if not key:
         return {
@@ -177,14 +207,15 @@ def _openai(prompt: str, options: dict) -> dict:
     max_tokens = min(
         int(options.get("max_output_tokens", MAX_OUTPUT_TOKENS)), MAX_OUTPUT_TOKENS * 4
     )
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": prompt},
+    ]
     body = json.dumps(
         {
             "model": model,
             "max_completion_tokens": max_tokens,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": prompt},
-            ],
+            "messages": messages,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {"name": "evidence_answer", "strict": True, "schema": ANSWER_SCHEMA},
@@ -196,9 +227,12 @@ def _openai(prompt: str, options: dict) -> dict:
         data=body,
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
     )
+    call.update(model=model, messages=messages, max_tokens=max_tokens, start=datetime.now(UTC))
     try:
         with urllib.request.urlopen(req, timeout=float(options.get("timeout", 120))) as resp:  # noqa: S310
             payload = json.loads(resp.read())
+        call["end"] = datetime.now(UTC)
+        call["usage"] = payload.get("usage")
     except urllib.error.HTTPError as exc:
         detail = ""
         with contextlib.suppress(ValueError, AttributeError):
@@ -206,6 +240,12 @@ def _openai(prompt: str, options: dict) -> dict:
         return {"ok": False, "error": f"OpenAI returned HTTP {exc.code}: {detail[:200]}"}
     except urllib.error.URLError as exc:
         return {"ok": False, "error": f"OpenAI unreachable: {exc.reason}"}
+    usage = payload.get("usage") or {}
+    tokens = {
+        "input": usage.get("prompt_tokens"),
+        "output": usage.get("completion_tokens"),
+        "total": usage.get("total_tokens"),
+    }
     choice = payload["choices"][0]
     message = choice.get("message") or {}
     if message.get("refusal"):
@@ -213,4 +253,10 @@ def _openai(prompt: str, options: dict) -> dict:
     if choice.get("finish_reason") == "length":
         return {"ok": False, "error": "model output hit the token limit"}
     data = _parse(message.get("content") or "")
-    return {"ok": True, "provider": "openai", "model": payload.get("model", model), **data}
+    return {
+        "ok": True,
+        "provider": "openai",
+        "model": payload.get("model", model),
+        "usage": tokens if usage else None,
+        **data,
+    }
