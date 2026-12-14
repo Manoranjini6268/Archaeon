@@ -272,9 +272,10 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
     @app.get("/api/model")
     def model_status():
         """Whether answer synthesis is available; never includes the key."""
+        from archaeon.services import tracing
         from archaeon.services.llm import openai_status
 
-        return openai_status()
+        return openai_status() | {"tracing": tracing.status()}
 
     @app.get("/api/repositories")
     def repositories(c: Conn):
