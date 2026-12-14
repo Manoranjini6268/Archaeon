@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, short } from "../api";
 import { useApp } from "../state";
@@ -6,6 +6,7 @@ import { DagLanes } from "../components/DagLanes";
 import { Badge, Empty, ErrorBox, Loading, Sha, useListKeys, when } from "../components/common";
 
 const PAGE = 200;
+const HOTSPOT_FILES = 200; // the most the hotspots endpoint returns
 
 interface TreeNode {
   name: string;
@@ -15,14 +16,18 @@ interface TreeNode {
   children: TreeNode[];
 }
 
-/** Folds file paths into a directory tree, summing commit counts upwards. */
+/**
+ * Folds file paths into a directory tree. Files carry the number of commits that
+ * touched them; a folder carries its busiest file's count, since per-file counts
+ * cannot be added up without counting shared commits twice.
+ */
 function buildTree(paths: string[], counts: Map<string, number>): TreeNode {
   const root: TreeNode = { name: "", path: "", dir: true, commits: 0, children: [] };
   for (const p of paths) {
     const parts = p.split("/");
     let node = root;
     const n = counts.get(p) ?? 0;
-    root.commits += n;
+    root.commits = Math.max(root.commits, n);
     parts.forEach((part, i) => {
       const path = parts.slice(0, i + 1).join("/");
       const dir = i < parts.length - 1;
@@ -31,7 +36,7 @@ function buildTree(paths: string[], counts: Map<string, number>): TreeNode {
         child = { name: part, path, dir, commits: 0, children: [] };
         node.children.push(child);
       }
-      child.commits += n;
+      child.commits = Math.max(child.commits, n);
       node = child;
     });
   }
@@ -45,6 +50,16 @@ function buildTree(paths: string[], counts: Map<string, number>): TreeNode {
 
 function FileTree({ root, max, filter, onFilter }: { root: TreeNode; max: number; filter: string; onFilter: (path: string) => void }) {
   const [open, setOpen] = useState<Set<string>>(() => new Set());
+  // Open the folders leading to a newly applied filter once; the toggle decides after that.
+  useEffect(() => {
+    if (!filter) return;
+    const parts = filter.split("/");
+    setOpen((s) => {
+      const next = new Set(s);
+      for (let i = 1; i < parts.length; i++) next.add(parts.slice(0, i).join("/"));
+      return next;
+    });
+  }, [filter]);
   const toggle = (path: string) =>
     setOpen((s) => {
       const next = new Set(s);
@@ -56,15 +71,14 @@ function FileTree({ root, max, filter, onFilter }: { root: TreeNode; max: number
   const walk = (n: TreeNode, depth: number) => {
     for (const c of n.children) {
       rows.push({ node: c, depth });
-      // Directories on the way to the active filter stay open.
-      if (c.dir && (open.has(c.path) || filter.startsWith(c.path + "/"))) walk(c, depth + 1);
+      if (c.dir && open.has(c.path)) walk(c, depth + 1);
     }
   };
   walk(root, 0);
   return (
     <ul className="ftree" role="tree" aria-label="Files">
       {rows.map(({ node, depth }) => {
-        const expanded = node.dir && (open.has(node.path) || filter.startsWith(node.path + "/"));
+        const expanded = node.dir && open.has(node.path);
         return (
           <li key={(node.dir ? "d:" : "f:") + node.path} role="treeitem" aria-expanded={node.dir ? expanded : undefined} aria-selected={filter === node.path}>
             <div className={`frow${filter === node.path ? " selected" : ""}`} style={{ paddingLeft: 8 + depth * 12 }}>
@@ -79,7 +93,7 @@ function FileTree({ root, max, filter, onFilter }: { root: TreeNode; max: number
                 {node.name}
                 {node.dir ? "/" : ""}
               </button>
-              <span className="fcount">{node.commits || ""}</span>
+              <span className="fcount" title={node.dir ? "Commits touching the busiest file below" : "Commits touching this file"}>{node.commits || ""}</span>
             </div>
             {/* hotspot bar aligned under the path: commits touching it, relative to the busiest file */}
             {node.commits > 0 && (
@@ -164,13 +178,17 @@ export function Atlas() {
   const [appliedPath, setAppliedPath] = useState("");
   const [pages, setPages] = useState(1);
   const [selected, setSelected] = useState<string | null>(app.rev);
+  // Follow revision changes made elsewhere, such as a click on the strata ruler.
+  useEffect(() => {
+    if (app.rev) setSelected(app.rev);
+  }, [app.rev]);
   const commits = useQuery({
     queryKey: ["commits", repo, appliedPath, app.rev, pages],
     queryFn: () => api.commits(repo!, { limit: PAGE * pages, path: appliedPath || undefined, revision: app.rev ?? undefined }),
     enabled: repo !== null,
   });
   const tree = useQuery({ queryKey: ["tree", repo, app.rev], queryFn: () => api.tree(repo!, app.rev ?? undefined), enabled: repo !== null });
-  const hotspots = useQuery({ queryKey: ["hotspots", repo], queryFn: () => api.hotspots(repo!), enabled: repo !== null });
+  const hotspots = useQuery({ queryKey: ["hotspots", repo], queryFn: () => api.hotspots(repo!, undefined, HOTSPOT_FILES), enabled: repo !== null });
   const list = commits.data?.commits;
   const index = list?.findIndex((c) => c.sha === selected) ?? -1;
   const select = useCallback((i: number) => list && setSelected(list[i].sha), [list]);
@@ -206,7 +224,7 @@ export function Atlas() {
         <div className="pane-body">
           {tree.isLoading ? <Loading /> : tree.error ? <ErrorBox error={tree.error} /> : <FileTree root={root} max={maxHot} filter={appliedPath} onFilter={applyFilter} />}
         </div>
-        <div className="pane-foot small muted">Bars: commits touching each path</div>
+        <div className="pane-foot small muted">Bars: commits per file (busiest {HOTSPOT_FILES}); folders show their busiest file</div>
       </aside>
       <section className="pane" aria-label="Commit history">
         <div className="pane-head">

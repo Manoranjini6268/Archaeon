@@ -342,8 +342,8 @@ export const api = {
   commits: (rid: number, p: { limit?: number; offset?: number; path?: string; revision?: string }) =>
     request<{ total: number; commits: Commit[] }>("GET", `/api/commits?${qs({ repository_id: rid, ...p })}`),
   commit: (rid: number, rev: string) => request<CommitDetail>("GET", `/api/commits/${rev}?${qs({ repository_id: rid })}`),
-  hotspots: (rid: number, path?: string) =>
-    request<{ path: string; commits: number; last_generation: number }[]>("GET", `/api/hotspots?${qs({ repository_id: rid, path })}`),
+  hotspots: (rid: number, path?: string, limit?: number) =>
+    request<{ path: string; commits: number; last_generation: number }[]>("GET", `/api/hotspots?${qs({ repository_id: rid, path, limit })}`),
   tree: (rid: number, revision?: string) =>
     request<{ revision: string; tree_sha: string; files: TreeFile[] }>("GET", `/api/tree?${qs({ repository_id: rid, revision })}`),
   file: (rid: number, path: string, revision?: string) => request<FileAt>("GET", `/api/file?${qs({ repository_id: rid, path, revision })}`),

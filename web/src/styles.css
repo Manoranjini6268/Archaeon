@@ -207,6 +207,7 @@ button.link:hover:not(:disabled) { text-decoration: underline; }
   background: var(--panel); border: 1px solid var(--text); padding: 6px 9px; font-size: 12px; display: grid; gap: 2px; pointer-events: none;
 }
 .ruler-tip.flip { transform: translateX(-100%); }
+.ruler-tip.start { transform: translateX(-6px); }
 .ruler-tip .sha { color: var(--accent); }
 .ruler-tip .tip-subject { font-weight: 500; overflow-wrap: anywhere; }
 .ruler-foot .lane-key { color: var(--muted); }
@@ -358,12 +359,12 @@ h3.rule { margin: 6px 0 0; padding-top: 10px; border-top: 1px solid var(--border
 .crumbline .sep { color: var(--border); margin: 0 3px; }
 .pane-head h2.symbol-name { font: 500 18px/1.3 var(--mono); margin: 0; flex: 0 1 auto; white-space: normal; overflow-wrap: anywhere; }
 .docstring { margin: 0; }
-.split-top { flex-grow: 0; flex-shrink: 0; min-height: 0; overflow: auto; }
+.split-top { flex-grow: 0; flex-shrink: 1; min-height: 0; overflow: auto; }
 .split-top .code-host { min-height: 100%; }
 .divider { height: 6px; flex-shrink: 0; cursor: row-resize; background: var(--panel-2); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); position: relative; }
 .divider::after { content: ""; position: absolute; left: 50%; top: 2px; width: 28px; height: 1px; background: var(--muted); transform: translateX(-50%); box-shadow: 0 1px 0 var(--panel-2), 0 2px 0 var(--muted); }
 .divider:hover, .divider:focus-visible { background: var(--accent-soft); }
-.split-bottom { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.split-bottom { flex: 1 1 0; min-height: 120px; display: flex; flex-direction: column; }
 .strip { flex: 1; overflow: auto; min-height: 0; }
 .htimeline { list-style: none; margin: 0; padding: 12px 14px 8px; display: flex; gap: 0; align-items: stretch; min-width: min-content; }
 .hop { position: relative; width: 210px; flex-shrink: 0; padding: 14px 14px 2px 0; display: grid; gap: 3px; align-content: start; border-top: 1.5px solid var(--text); }
@@ -410,10 +411,12 @@ h3.rule { margin: 6px 0 0; padding-top: 10px; border-top: 1px solid var(--border
 .deps h3 { font-size: 12.5px; overflow-wrap: anywhere; }
 
 @media (max-width: 1200px) {
+  /* the inspector moves under the main pane instead of disappearing */
+  .atlas-ws, .explorer-ws { grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); }
   .atlas-ws { grid-template-columns: 220px minmax(0, 1fr); }
-  .atlas-ws .inspector { display: none; }
   .explorer-ws { grid-template-columns: 240px minmax(0, 1fr); }
-  .explorer-ws .inspector { display: none; }
+  .atlas-ws > .pane:first-child, .explorer-ws > .pane:first-child { grid-row: 1 / span 2; }
+  .atlas-ws .inspector, .explorer-ws .inspector { grid-column: 2; grid-row: 2; border-top: 1px solid var(--border); }
   .compare-head { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
   .compare-tools { grid-column: 1 / -1; border-left: none; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; }
 }
@@ -467,11 +470,11 @@ h3.rule { margin: 6px 0 0; padding-top: 10px; border-top: 1px solid var(--border
 
 .settings { display: grid; gap: 22px; max-width: 980px; }
 .config { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; border-top: 1px solid var(--text); border-bottom: 1px solid var(--border); }
-.config fieldset { margin: 0; border: none; border-top: 1px solid var(--border); padding: 12px 18px 16px 0; min-width: 0; }
-.config fieldset:nth-of-type(-n + 2) { border-top: none; }
-.config fieldset:nth-of-type(even) { border-left: 1px solid var(--border); padding-left: 18px; padding-right: 0; }
-.config legend { float: left; width: 100%; font: 500 13px var(--sans); margin-bottom: 10px; padding: 0; }
-.config legend + * { clear: both; }
+.config > fieldset { margin: 0; border: none; border-top: 1px solid var(--border); padding: 12px 18px 16px 0; min-width: 0; }
+.config > fieldset:nth-of-type(-n + 2) { border-top: none; }
+.config > fieldset:nth-of-type(even) { border-left: 1px solid var(--border); padding-left: 18px; padding-right: 0; }
+.config > fieldset > legend { float: left; width: 100%; font: 500 13px var(--sans); margin-bottom: 10px; padding: 0; }
+.config > fieldset > legend + * { clear: both; }
 .config .actions { grid-column: 1 / -1; padding: 12px 0; border-top: 1px solid var(--border); }
 .section-title { font: 500 15px var(--sans); }
 .job-live { border: 1px solid var(--border); border-left: 3px solid var(--accent); padding: 10px 12px; background: var(--panel); }
@@ -487,7 +490,7 @@ h3.rule { margin: 6px 0 0; padding-top: 10px; border-top: 1px solid var(--border
 .danger { border-top: 1px solid var(--border); padding-top: 14px; }
 @media (max-width: 760px) {
   .config { grid-template-columns: minmax(0, 1fr); }
-  .config fieldset, .config fieldset:nth-of-type(even) { border-left: none; padding-left: 0; border-top: 1px solid var(--border); }
+  .config > fieldset, .config > fieldset:nth-of-type(even) { border-left: none; padding-left: 0; border-top: 1px solid var(--border); }
 }
 
 /* ---------- status, tables, forms ---------- */

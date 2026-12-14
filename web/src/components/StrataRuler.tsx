@@ -124,7 +124,15 @@ export function StrataRuler() {
 
   const total = commits.data?.total ?? list.length;
   const shown = hover !== null ? list[hover] : null;
-  const tipLeft = hover !== null ? ((hover + 0.5) / list.length) * 100 : 0;
+  // Place the card at the hovered tick's real centre; ticks are spread with space-between.
+  let tipLeft = 0;
+  const track = trackRef.current;
+  const tick = hover !== null ? track?.querySelectorAll<HTMLElement>(".tick")[hover] : undefined;
+  if (track && tick) {
+    const t = track.getBoundingClientRect();
+    const r = tick.getBoundingClientRect();
+    tipLeft = t.width ? ((r.left + r.width / 2 - t.left) / t.width) * 100 : 0;
+  }
   return (
     <div className={`ruler${hasBranches ? " lanes" : ""}`}>
       <div className="ruler-head">
@@ -188,7 +196,7 @@ export function StrataRuler() {
           })}
         </div>
         {shown && !(drag && drag.from !== drag.to) && (
-          <div className={`ruler-tip${tipLeft > 70 ? " flip" : ""}`} style={{ left: `${tipLeft}%` }} role="tooltip">
+          <div className={`ruler-tip${tipLeft > 70 ? " flip" : tipLeft < 15 ? " start" : ""}`} style={{ left: `${tipLeft}%` }} role="tooltip">
             <div className="mono">
               <span className="sha">{short(shown.sha)}</span> · {stamp(shown.authored_at)}
             </div>
