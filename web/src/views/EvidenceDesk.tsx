@@ -10,75 +10,87 @@ const STATUS_TEXT: Record<Answer["status"], string> = {
   no_evidence: "No evidence",
 };
 
+const CLAIM_TEXT: Record<string, string> = { documented: "documented", inferred: "inferred" };
+
+/**
+ * The answer as an annotated research document: claims in the body with numbered
+ * citation markers, evidence in the right-hand margin.
+ */
 function AnswerView({ a }: { a: Answer }) {
   const [flash, setFlash] = useState<string | null>(null);
+  const number = new Map(a.evidence.map((e, i) => [e.label, i + 1]));
   const jump = (label: string) => {
     document.getElementById(`ev-${label}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
     setFlash(label);
-    setTimeout(() => setFlash(null), 1200);
+    setTimeout(() => setFlash(null), 1600);
   };
   return (
-    <div className="grid cols-2" style={{ alignItems: "start" }}>
-      <div className="panel">
-        <div className="row">
-          <Badge kind={a.status}>{STATUS_TEXT[a.status]}</Badge>
+    <div className="dossier">
+      <article className="answer-doc" aria-label="Answer">
+        <div className={`verdict ${a.status}`}>
+          <span className="verdict-label">{STATUS_TEXT[a.status]}</span>
           <span className="muted small">
             at <Sha sha={a.revision.sha} link={a.revision.permalink} /> · {a.synthesizer.type === "deterministic" ? "deterministic answer" : `synthesized by ${a.synthesizer.type}${a.synthesizer.model ? ` (${a.synthesizer.model})` : ""}`}
           </span>
         </div>
+        <h1 className="question-title">{a.question}</h1>
         {a.subject && (
-          <div className="small" style={{ marginTop: 6 }}>
-            Subject: <span className="mono">{a.subject.qualified_name}</span>
+          <div className="small muted">
+            About <span className="mono">{a.subject.qualified_name}</span>
           </div>
         )}
-        <h3 style={{ marginTop: 12 }}>Claims</h3>
-        <ul className="claims small">
+        <div className="claims">
           {a.claims.map((c, i) => (
-            <li key={i}>
-              <Badge kind={c.kind === "documented" ? "documented" : c.kind === "inferred" ? "medium" : "kind"}>{c.kind}</Badge> {c.text}
+            <p key={i} className={`claim ${CLAIM_TEXT[c.kind] ?? "unsupported"}`}>
+              <span className="claim-kind">{CLAIM_TEXT[c.kind] ?? c.kind}</span>
+              {c.text}
               {c.evidence.map((l) => (
-                <button key={l} className="cite" onClick={() => jump(l)} title="Jump to evidence">
-                  {l}
+                <button key={l} className="cite" onClick={() => jump(l)} title={`Evidence ${number.get(l) ?? l}`} aria-label={`Show evidence ${number.get(l) ?? l}`}>
+                  {number.get(l) ?? l}
                 </button>
               ))}
-            </li>
+            </p>
           ))}
-          {a.claims.length === 0 && <li className="muted">No claims could be supported by evidence.</li>}
-        </ul>
+          {a.claims.length === 0 && <p className="claim unsupported"><span className="claim-kind">insufficient evidence</span>No claim could be supported by the indexed history.</p>}
+        </div>
         {a.uncertainty.length > 0 && (
-          <>
-            <h3 style={{ marginTop: 12 }}>Uncertainty</h3>
+          <section className="uncertainty">
+            <h3>What remains uncertain</h3>
             <ul className="small">
               {a.uncertainty.map((u, i) => <li key={i}>{u}</li>)}
             </ul>
-          </>
+          </section>
         )}
         {a.synthesizer.fallback_reason && <div className="notice small">Model unavailable, showing the deterministic answer: {a.synthesizer.fallback_reason}</div>}
         {a.synthesizer.validation && a.synthesizer.validation.length > 0 && (
           <div className="notice small">Removed unsupported model claims: {a.synthesizer.validation.join("; ")}</div>
         )}
-      </div>
-      <div className="panel">
+      </article>
+      <aside className="margin" aria-label="Evidence">
         <h3>Evidence ({a.evidence.length})</h3>
         {a.evidence.map((e) => (
-          <div key={e.label} id={`ev-${e.label}`} className={`evidence-card${flash === e.label ? " flash" : ""}`}>
-            <div className="row small">
-              <span className="cite">{e.label}</span>
-              <Badge kind="kind">{e.kind}</Badge>
+          <div key={e.label} id={`ev-${e.label}`} className={`evidence-card k-${e.kind}${flash === e.label ? " flash" : ""}`}>
+            <div className="ev-head">
+              <span className="ev-num">{number.get(e.label)}</span>
+              <span className="ev-kind">{e.kind}</span>
+              {e.authored_at && <span className="muted mono">{when(e.authored_at)}</span>}
+            </div>
+            <div className="mono small ev-where">
               {e.commit_sha && <Sha sha={e.commit_sha} link={e.kind === "commit" ? e.permalink : null} />}
               {e.path && (
-                <span className="mono">
+                <span>
+                  {" "}
                   {e.permalink && e.kind !== "commit" ? <a href={e.permalink} target="_blank" rel="noreferrer noopener">{e.path}</a> : e.path}
-                  {e.span ? `:${e.span.start_line}-${e.span.end_line}` : ""}
+                  {e.span ? `:${e.span.start_line}–${e.span.end_line}` : ""}
                 </span>
               )}
-              {e.authored_at && <span className="muted">{when(e.authored_at)}</span>}
             </div>
-            <div className="muted small">Retrieved because: {e.retrieved_because}</div>
             <pre>{e.excerpt}</pre>
+            <div className="muted small">Retrieved because {e.retrieved_because}</div>
           </div>
         ))}
-      </div>
+        {a.evidence.length === 0 && <div className="muted small">No evidence was retrieved.</div>}
+      </aside>
     </div>
   );
 }
@@ -148,20 +160,20 @@ export function EvidenceDesk() {
   };
 
   return (
-    <div className="grid">
+    <div className="desk">
       <form
-        className="panel grid"
+        className="ask"
         onSubmit={(e) => {
           e.preventDefault();
           if (question.trim()) ask.mutate(question.trim());
         }}
       >
-        <h2>Evidence desk</h2>
+        <label htmlFor="question" className="ask-label">Ask about this repository's history</label>
         <p className="muted small" style={{ margin: 0 }}>
           Answers cite indexed commits, diffs and symbols. When no commit states a reason, the answer says the motivation is undocumented rather than guessing.
         </p>
-        <textarea data-search rows={2} placeholder="Why was strict validation added to validate_token?" value={question} onChange={(e) => setQuestion(e.target.value)} aria-label="Question" onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (question.trim()) ask.mutate(question.trim()); } }} />
-        <div className="row small">
+        <textarea id="question" className="ask-input" data-search rows={2} placeholder="Why was strict validation added to validate_token?" value={question} onChange={(e) => setQuestion(e.target.value)} aria-label="Question" onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (question.trim()) ask.mutate(question.trim()); } }} />
+        <div className="row small ask-options">
           {app.symbol !== null && (
             <label className="check">
               <input type="checkbox" checked={scoped} onChange={(e) => setScoped(e.target.checked)} /> About <span className="mono">{subject.data?.qualified_name ?? `symbol ${app.symbol}`}</span>
@@ -189,16 +201,16 @@ export function EvidenceDesk() {
       <ErrorBox error={ask.error} />
       {ask.data && (
         <>
+          <AnswerView a={ask.data} />
           <div className="row">
             <button onClick={() => exportAs("markdown")}>Export dossier (Markdown)</button>
             <button onClick={() => exportAs("json")}>Export dossier (JSON)</button>
           </div>
-          <AnswerView a={ask.data} />
         </>
       )}
-      <form className="panel grid" onSubmit={(e) => { e.preventDefault(); if (searchText.trim()) search.mutate(searchText.trim()); }}>
+      <form className="search-history grid" onSubmit={(e) => { e.preventDefault(); if (searchText.trim()) search.mutate(searchText.trim()); }}>
         <div className="row">
-          <h2 style={{ margin: 0 }}>Search history</h2>
+          <h2 style={{ margin: 0 }}>Search the history</h2>
           <input style={{ flex: 1 }} placeholder="Symbols, commit messages and diff hunks" value={searchText} onChange={(e) => setSearchText(e.target.value)} aria-label="Search" />
           <button disabled={search.isPending}>Search</button>
         </div>

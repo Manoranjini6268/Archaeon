@@ -9,6 +9,7 @@ import { Compare } from "./views/Compare";
 import { EvidenceDesk } from "./views/EvidenceDesk";
 import { Settings } from "./views/Settings";
 import { RevisionPicker } from "./components/RevisionPicker";
+import { StrataRuler } from "./components/StrataRuler";
 
 type Theme = "system" | "light" | "dark";
 
@@ -35,6 +36,12 @@ export function App() {
   const [help, setHelp] = useState(false);
   const [theme, setTheme] = useTheme();
   const repos = useQuery({ queryKey: ["repositories"], queryFn: api.repositories });
+  const overview = useQuery({
+    queryKey: ["overview", app.repo],
+    queryFn: () => api.overview(app.repo!),
+    enabled: app.repo !== null,
+    refetchInterval: (q) => (q.state.data?.jobs.some((j) => j.status === "running" || j.status === "queued") ? 1500 : false),
+  });
 
   useEffect(() => {
     localStorage.setItem("archaeon.sidebar", collapsed ? "collapsed" : "open");
@@ -88,59 +95,89 @@ export function App() {
   };
 
   return (
-    <div className="shell">
+    <div className={`shell${collapsed ? " nav-collapsed" : ""}`}>
       <header className="topbar">
-        <button className="link" aria-label="Toggle sidebar" title="Toggle sidebar ( [ )" onClick={() => setCollapsed((c) => !c)}>
-          ☰
-        </button>
-        <span className="brand">
-          Archaeon<small>software archaeology workbench</small>
-        </span>
-        <select
-          aria-label="Repository"
-          value={app.repo ?? ""}
-          onChange={(e) =>
-            e.target.value === "add"
-              ? showImportForm()
-              : app.navigate({ repo: e.target.value ? Number(e.target.value) : null, rev: null, symbol: null })
-          }
-        >
-          {!repos.data?.length && <option value="">No repositories</option>}
-          {repos.data?.map((r) => (
-            <option key={r.id} value={r.id}>
-              {r.name}
-            </option>
-          ))}
-          <option value="add">+ Add repository…</option>
-        </select>
-        {app.repo !== null && <RevisionPicker repo={app.repo} value={app.rev} onChange={(rev) => app.navigate({ rev })} />}
+        <span className="brand">Archaeon</span>
+        <div className="crumbs">
+          <span className="sep" aria-hidden="true">/</span>
+          <select
+            aria-label="Repository"
+            value={app.repo ?? ""}
+            onChange={(e) =>
+              e.target.value === "add"
+                ? showImportForm()
+                : app.navigate({ repo: e.target.value ? Number(e.target.value) : null, rev: null, symbol: null })
+            }
+          >
+            {!repos.data?.length && <option value="">No repositories</option>}
+            {repos.data?.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}
+              </option>
+            ))}
+            <option value="add">Add a repository…</option>
+          </select>
+          {app.repo !== null && (
+            <>
+              <span className="sep" aria-hidden="true">/</span>
+              <RevisionPicker repo={app.repo} value={app.rev} onChange={(rev) => app.navigate({ rev })} />
+            </>
+          )}
+        </div>
         <span className="spacer" />
-        <select aria-label="Theme" value={theme} onChange={(e) => setTheme(e.target.value as Theme)}>
-          <option value="system">System theme</option>
-          <option value="light">Light</option>
-          <option value="dark">Dark</option>
-        </select>
-        <button onClick={() => setHelp((h) => !h)} title="Keyboard shortcuts (?)">
-          ?
-        </button>
+        <div className="tools">
+          <select aria-label="Theme" value={theme} onChange={(e) => setTheme(e.target.value as Theme)}>
+            <option value="system">System theme</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+          <button aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onClick={() => setHelp((h) => !h)}>
+            ?
+          </button>
+        </div>
       </header>
-      <aside className={`sidebar${collapsed ? " collapsed" : ""}`}>
-        <nav aria-label="Views">
-          {VIEWS.map((v) => (
-            <button
-              key={v.id}
-              className={app.view === v.id ? "active" : ""}
-              aria-current={app.view === v.id ? "page" : undefined}
-              title={`${v.label} (${v.key})`}
-              onClick={() => app.navigate({ view: v.id })}
-            >
-              {collapsed ? <span>{v.label[0]}</span> : <span>{v.label}</span>}
-              {!collapsed && <kbd>{v.key}</kbd>}
-            </button>
-          ))}
-        </nav>
-      </aside>
-      <main className="main">{views[app.view]}</main>
+      <nav className="nav" aria-label="Views">
+        {VIEWS.map((v) => (
+          <button
+            key={v.id}
+            className={app.view === v.id ? "active" : ""}
+            aria-current={app.view === v.id ? "page" : undefined}
+            aria-label={collapsed ? v.label : undefined}
+            title={`${v.label} (${v.key})`}
+            onClick={() => app.navigate({ view: v.id })}
+          >
+            <span className="label">{v.label}</span>
+            <span className="initial" aria-hidden="true">{v.label[0]}</span>
+            <kbd aria-hidden="true">{v.key}</kbd>
+          </button>
+        ))}
+        <button className="toggle" aria-label={collapsed ? "Expand navigation" : "Collapse navigation"} title="Collapse or expand ( [ )" onClick={() => setCollapsed((c) => !c)}>
+          {collapsed ? "»" : "«"}
+        </button>
+      </nav>
+      <div className="work">
+        {app.view !== "settings" && <StrataRuler />}
+        {/* Atlas, Symbol explorer and Compare are pane workspaces that fill the area edge to edge. */}
+        <main className={`main${["atlas", "symbols", "compare"].includes(app.view) && app.repo !== null ? " workspace" : ""}`}>{views[app.view]}</main>
+      </div>
+      <footer className="status">
+        {overview.data ? (
+          <>
+            {overview.data.jobs.some((j) => j.status === "running" || j.status === "queued") ? (
+              <span className="busy">Indexing</span>
+            ) : (
+              <span className="ok">Index ready</span>
+            )}
+            <span>{overview.data.commits.indexed.toLocaleString()} commits</span>
+            <span>{overview.data.symbol_versions.toLocaleString()} symbol versions</span>
+            <span>{Object.keys(overview.data.languages).join(", ") || "no languages"}</span>
+            <span className="spacer" />
+            <span>{app.rev ? `at ${app.rev.slice(0, 10)}` : `at HEAD${overview.data.head ? ` ${overview.data.head.slice(0, 10)}` : ""}`}</span>
+          </>
+        ) : (
+          <span>No repository selected</span>
+        )}
+      </footer>
       {help && (
         <div className="panel kbd-help" role="dialog" aria-label="Keyboard shortcuts">
           <h2>Keyboard shortcuts</h2>
@@ -168,9 +205,15 @@ export function App() {
               </tr>
               <tr>
                 <td>
+                  <kbd>←</kbd> / <kbd>→</kbd>
+                </td>
+                <td>Step along the strata ruler (when focused)</td>
+              </tr>
+              <tr>
+                <td>
                   <kbd>[</kbd>
                 </td>
-                <td>Collapse or expand the sidebar</td>
+                <td>Collapse or expand the navigation</td>
               </tr>
               <tr>
                 <td>

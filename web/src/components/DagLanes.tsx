@@ -1,9 +1,10 @@
 import { useMemo } from "react";
 import { short, type Commit } from "../api";
 
-const ROW = 26;
+const ROW = 28;
 const LANE = 14;
-const PALETTE = ["#2f5d8a", "#b3402e", "#2e7d4f", "#9a6a00", "#6b4fa1", "#1f7a7a", "#a14f7a"];
+// Lane colours follow the theme: the first lane is the integration line in ochre.
+const PALETTE = ["var(--accent)", "var(--moved)", "var(--add)", "var(--uncertain)", "var(--del)", "var(--muted)"];
 
 interface Row {
   commit: Commit;
@@ -53,33 +54,75 @@ export function layoutLanes(commits: Commit[]): { rows: Row[]; width: number } {
   return { rows, width: maxLanes * LANE + LANE };
 }
 
-/** Commit DAG with lanes, one row per commit (custom SVG renderer). */
+function shortDate(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+/**
+ * Commit table with the lane graph drawn in its first column: one row per commit with
+ * graph node, short SHA, message, date and number of changed files.
+ */
 export function DagLanes({ commits, selected, onSelect }: { commits: Commit[]; selected: string | null; onSelect: (sha: string) => void }) {
   const { rows, width } = useMemo(() => layoutLanes(commits), [commits]);
   const x = (lane: number) => LANE / 2 + lane * LANE + 4;
+  const graphW = Math.max(width + 8, 36);
+  const cols = { gridTemplateColumns: `${graphW}px 96px minmax(0, 1fr) 150px 52px` };
   return (
-    <div className="dag scroll" role="listbox" aria-label="Commit graph">
-      <svg width="100%" height={rows.length * ROW} style={{ minWidth: width + 400 }}>
-        {rows.map((r, i) => {
-          const y = i * ROW + ROW / 2;
-          return (
-            <g key={r.commit.sha} className={`row-hit${selected === r.commit.sha ? " selected" : ""}`} onClick={() => onSelect(r.commit.sha)} role="option" aria-selected={selected === r.commit.sha}>
-              <rect className="bg" x={0} y={i * ROW} width="100%" height={ROW} fill="transparent" />
-              {r.edges.map((e, j) => (
-                <path key={j} d={`M ${x(e.fromLane)} ${y} C ${x(e.fromLane)} ${y + ROW / 2}, ${x(e.toLane)} ${y + ROW / 2}, ${x(e.toLane)} ${y + ROW}`} stroke={e.color} strokeWidth={1.6} fill="none" />
-              ))}
-              <circle cx={x(r.lane)} cy={y} r={r.commit.parents && r.commit.parents.length > 1 ? 5 : 4} fill={r.commit.is_boundary ? "var(--panel)" : PALETTE[r.lane % PALETTE.length]} stroke={PALETTE[r.lane % PALETTE.length]} strokeWidth={1.5} strokeDasharray={r.commit.is_boundary ? "2 2" : undefined} />
-              <text x={width + 8} y={y + 4} fontSize={12} fill="var(--muted)" fontFamily="var(--mono)">
-                {short(r.commit.sha)}
-              </text>
-              <text x={width + 96} y={y + 4} fontSize={12.5} fill="var(--text)">
-                {r.commit.subject.length > 90 ? r.commit.subject.slice(0, 89) + "…" : r.commit.subject}
-                {r.commit.is_boundary ? "  (history boundary)" : ""}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
+    <div className="ctable" role="listbox" aria-label="Commits">
+      <div className="ctable-head" style={cols} aria-hidden="true">
+        <span>Graph</span>
+        <span>Commit</span>
+        <span>Message</span>
+        <span>Date</span>
+        <span className="num">Files</span>
+      </div>
+      <div className="ctable-body">
+        <svg className="lanes" width={graphW} height={rows.length * ROW} aria-hidden="true">
+          {rows.map((r, i) => {
+            const y = i * ROW + ROW / 2;
+            const color = PALETTE[r.lane % PALETTE.length];
+            const merge = (r.commit.parents?.length ?? 0) > 1;
+            return (
+              <g key={r.commit.sha}>
+                {r.edges.map((e, j) => (
+                  <path key={j} d={`M ${x(e.fromLane)} ${y} C ${x(e.fromLane)} ${y + ROW / 2}, ${x(e.toLane)} ${y + ROW / 2}, ${x(e.toLane)} ${y + ROW}`} style={{ stroke: e.color }} strokeWidth={1.5} fill="none" />
+                ))}
+                {/* square nodes; merges hollow, history boundaries dashed */}
+                <rect
+                  x={x(r.lane) - 4}
+                  y={y - 4}
+                  width={8}
+                  height={8}
+                  style={{ fill: merge || r.commit.is_boundary ? "var(--panel)" : color, stroke: color }}
+                  strokeWidth={1.5}
+                  strokeDasharray={r.commit.is_boundary ? "2 2" : undefined}
+                />
+              </g>
+            );
+          })}
+        </svg>
+        {rows.map((r) => (
+          <div
+            key={r.commit.sha}
+            role="option"
+            aria-selected={selected === r.commit.sha}
+            className={`crow${selected === r.commit.sha ? " selected" : ""}`}
+            style={{ ...cols, height: ROW }}
+            onClick={() => onSelect(r.commit.sha)}
+          >
+            <span />
+            <span className="mono sha">{short(r.commit.sha)}</span>
+            <span className="subject" title={r.commit.subject}>
+              {r.commit.subject}
+              {r.commit.is_boundary && <span className="muted"> · history boundary</span>}
+            </span>
+            <span className="mono muted">{shortDate(r.commit.authored_at)}</span>
+            <span className="mono num">{r.commit.files_changed ?? ""}</span>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

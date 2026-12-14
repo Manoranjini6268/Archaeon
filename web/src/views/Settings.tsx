@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, isAutoJob, type RepoSettings } from "../api";
+import { api, isAutoJob, type Job, type RepoSettings } from "../api";
 import { useApp } from "../state";
 import { Badge, Empty, ErrorBox, Loading, when } from "../components/common";
 import { BranchPicker } from "../components/BranchPicker";
@@ -36,7 +36,7 @@ export function JobProgress({ jobId }: { jobId: number }) {
   const j = job.data;
   const pct = j.total ? Math.round((j.done / j.total) * 100) : 0;
   return (
-    <div className="panel">
+    <div className="job-live">
       <div className="row">
         <strong>Index job #{j.id}</strong>
         <Badge kind={j.status}>{j.status}</Badge>
@@ -56,6 +56,86 @@ export function JobProgress({ jobId }: { jobId: number }) {
             ? `${pct}% downloaded`
             : `${j.done} / ${j.total || "?"} commits`}
       </div>
+    </div>
+  );
+}
+
+function jobOptions(options: Job["options"]): Record<string, unknown> | null {
+  if (!options) return null;
+  if (typeof options !== "string") return options as Record<string, unknown>;
+  try {
+    return JSON.parse(options);
+  } catch {
+    return null;
+  }
+}
+
+/** Jobs with inline progress; a row opens to show its full message, statistics and options. */
+function JobsTable({ jobs }: { jobs: Job[] }) {
+  const [open, setOpen] = useState<number | null>(null);
+  return (
+    <div className="table-scroll">
+      <table className="small jobs">
+        <thead>
+          <tr><th aria-label="Details" /><th>#</th><th>Status</th><th>Progress</th><th>Started</th><th>Finished</th><th>Result</th></tr>
+        </thead>
+        <tbody>
+          {jobs.map((j) => {
+            const pct = j.status === "done" ? 100 : j.total ? Math.round((j.done / j.total) * 100) : 0;
+            const opts = jobOptions(j.options);
+            const isOpen = open === j.id;
+            return (
+              <Fragment key={j.id}>
+                <tr className={`job-row${isOpen ? " open" : ""}${j.status === "failed" ? " failed" : ""}`} onClick={() => setOpen(isOpen ? null : j.id)}>
+                  <td>
+                    <button className="twist" aria-expanded={isOpen} aria-label={isOpen ? `Hide job ${j.id} details` : `Show job ${j.id} details`} onClick={(e) => { e.stopPropagation(); setOpen(isOpen ? null : j.id); }}>
+                      {isOpen ? "▾" : "▸"}
+                    </button>
+                  </td>
+                  <td className="mono">{j.id}</td>
+                  <td>
+                    <Badge kind={j.status}>{j.status}</Badge>
+                    {isAutoJob(j) && <> <Badge>auto</Badge></>}
+                  </td>
+                  <td>
+                    <div className="inline-progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={`Job ${j.id} progress`}>
+                      <span style={{ width: `${pct}%` }} />
+                    </div>
+                    <span className="mono muted">{j.done}/{j.total}</span>
+                  </td>
+                  <td className="mono">{when(j.created_at)}</td>
+                  <td className="mono">{when(j.finished_at)}</td>
+                  <td className="result">{jobSummary(j.message)}</td>
+                </tr>
+                {isOpen && (
+                  <tr className="job-detail">
+                    <td />
+                    <td colSpan={6}>
+                      <dl className="facts">
+                        <dt>Message</dt>
+                        <dd><pre>{j.message ?? "none"}</pre></dd>
+                        {j.stats && (
+                          <>
+                            <dt>Statistics</dt>
+                            <dd className="mono">{Object.entries(j.stats).map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`).join(" · ")}</dd>
+                          </>
+                        )}
+                        {opts && (
+                          <>
+                            <dt>Options</dt>
+                            <dd><pre>{JSON.stringify(opts, null, 2)}</pre></dd>
+                          </>
+                        )}
+                      </dl>
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            );
+          })}
+          {jobs.length === 0 && <tr><td colSpan={7} className="muted">No jobs yet.</td></tr>}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -131,10 +211,16 @@ export function Settings() {
   const a = auto.data;
 
   return (
-    <div className="grid" style={{ maxWidth: 900 }}>
-      <h1>Index settings</h1>
+    <div className="settings">
+      <header className="record-head">
+        <h1>Index settings</h1>
+        <div className="where">{ov.data!.repository.name} · {managed ? "downloaded copy" : ov.data!.repository.path}</div>
+      </header>
       {jobId !== null && <JobProgress jobId={jobId} />}
-      <div className="panel grid">
+      <div className="config">
+        <fieldset>
+          <legend>History scope</legend>
+          <div className="grid">
         <BranchPicker repo={repo} value={revisions} onChange={(next) => setS({ ...s, revisions: next })} />
         <label className="field">
           Maximum commits to index (newest first; older history becomes a boundary)
@@ -143,8 +229,10 @@ export function Settings() {
         <label className="check">
           <input type="checkbox" checked={s.first_parent ?? false} onChange={(e) => setS({ ...s, first_parent: e.target.checked })} /> First-parent history only (skip commits brought in by merges)
         </label>
-        <div className="field">
-          Languages
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Languages</legend>
           <div className="row">
             {LANGS.map((l) => (
               <label key={l} className="check">
@@ -152,7 +240,10 @@ export function Settings() {
               </label>
             ))}
           </div>
-        </div>
+        </fieldset>
+        <fieldset>
+          <legend>Exclusions and storage</legend>
+          <div className="grid">
         <label className="field">
           Extra ignore patterns (one glob per line; secrets, vendored and minified files are always ignored)
           <textarea rows={4} className="mono" value={ignores} onChange={(e) => setIgnores(e.target.value)} />
@@ -161,6 +252,11 @@ export function Settings() {
           Storage cap (MB)
           <input type="number" min={10} value={s.storage_cap_mb ?? ""} placeholder="no cap" onChange={(e) => setS({ ...s, storage_cap_mb: e.target.value ? Number(e.target.value) : undefined })} />
         </label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Updates and integrations</legend>
+          <div className="grid">
         <div className="field">
           <label className="check">
             <input
@@ -208,7 +304,9 @@ export function Settings() {
         <label className="check">
           <input type="checkbox" checked={s.enable_pr_metadata ?? false} onChange={(e) => setS({ ...s, enable_pr_metadata: e.target.checked })} /> Allow fetching pull-request metadata from GitHub for this repository
         </label>
-        <div className="row">
+          </div>
+        </fieldset>
+        <div className="row actions">
           <button onClick={() => save.mutate()} disabled={save.isPending || noBranch || autoTooShort}>Save settings</button>
           <button className="primary" onClick={() => index.mutate(false)} disabled={index.isPending || noBranch}>{managed ? "Fetch and index new commits" : "Index new commits"}</button>
           <button onClick={() => index.mutate(true)} disabled={index.isPending || noBranch}>Rebuild index</button>
@@ -216,32 +314,12 @@ export function Settings() {
         </div>
         <ErrorBox error={save.error || index.error} />
       </div>
-      <div className="panel">
-        <h2>Recent jobs</h2>
-        <table className="small">
-          <thead>
-            <tr><th>#</th><th>Status</th><th>Progress</th><th>Started</th><th>Finished</th><th>Message</th></tr>
-          </thead>
-          <tbody>
-            {ov.data!.jobs.map((j) => (
-              <tr key={j.id}>
-                <td>{j.id}</td>
-                <td>
-                  <Badge kind={j.status}>{j.status}</Badge>
-                  {isAutoJob(j) && <> <Badge>auto</Badge></>}
-                </td>
-                <td>{j.done}/{j.total}</td>
-                <td>{when(j.created_at)}</td>
-                <td>{when(j.finished_at)}</td>
-                <td>{jobSummary(j.message)}</td>
-              </tr>
-            ))}
-            {ov.data!.jobs.length === 0 && <tr><td colSpan={6} className="muted">No jobs yet.</td></tr>}
-          </tbody>
-        </table>
-      </div>
-      <div className="panel">
-        <h2>Remove repository</h2>
+      <section>
+        <h2 className="section-title">Indexing jobs</h2>
+        <JobsTable jobs={ov.data!.jobs} />
+      </section>
+      <section className="danger">
+        <h2 className="section-title">Remove repository</h2>
         <p className="small muted">Deletes Archaeon's index for this repository. The repository itself is not touched.</p>
         {confirmDelete ? (
           <div className="row">
@@ -253,7 +331,7 @@ export function Settings() {
           <button onClick={() => setConfirmDelete(true)}>Remove from Archaeon…</button>
         )}
         <ErrorBox error={remove.error} />
-      </div>
+      </section>
     </div>
   );
 }

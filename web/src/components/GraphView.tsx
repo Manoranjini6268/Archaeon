@@ -32,7 +32,9 @@ export function GraphView({ graph, onSelect, tall }: { graph: Graph; onSelect?: 
     const accent = cssVar("--accent");
     const text = cssVar("--text");
     const muted = cssVar("--muted");
-    const warn = cssVar("--warn");
+    const panel = cssVar("--panel");
+    const uncertain = cssVar("--uncertain");
+    const moved = cssVar("--moved");
     const cy = cytoscape({
       container: host.current,
       elements: [
@@ -42,13 +44,14 @@ export function GraphView({ graph, onSelect, tall }: { graph: Graph; onSelect?: 
           .map((e, i) => ({ data: { id: `e${i}`, source: e.source, target: e.target, type: e.type, resolved: e.resolved ? 1 : 0 } })),
       ],
       style: [
-        { selector: "node", style: { label: "data(label)", "font-size": 10, color: text, "background-color": accent, width: 14, height: 14, "text-valign": "bottom", "text-margin-y": 3 } },
-        { selector: "node[type = 'module']", style: { shape: "round-rectangle", "background-color": muted } },
-        { selector: "node[type = 'unresolved']", style: { shape: "diamond", "background-color": warn } },
-        { selector: "node[root = 1]", style: { width: 22, height: 22, "border-width": 3, "border-color": text } },
-        { selector: "edge", style: { width: 1.2, "line-color": muted, "target-arrow-color": muted, "target-arrow-shape": "triangle", "curve-style": "bezier", "arrow-scale": 0.8 } },
-        { selector: "edge[resolved = 0]", style: { "line-style": "dashed" } },
-        { selector: "edge[type = 'imports']", style: { "line-color": accent, "target-arrow-color": accent, opacity: 0.6 } },
+        // Rectangular nodes and right-angled links, like a drafting diagram.
+        { selector: "node", style: { label: "data(label)", "font-size": 10, "font-family": "IBM Plex Mono, monospace", color: text, shape: "rectangle", "background-color": panel, "border-width": 1.5, "border-color": accent, width: 12, height: 12, "text-valign": "bottom", "text-margin-y": 4 } },
+        { selector: "node[type = 'module']", style: { "border-color": muted, "background-color": muted } },
+        { selector: "node[type = 'unresolved']", style: { "border-style": "dashed", "border-color": uncertain, "background-color": panel } },
+        { selector: "node[root = 1]", style: { width: 18, height: 18, "background-color": accent, "border-color": text, "border-width": 2 } },
+        { selector: "edge", style: { width: 1.2, "line-color": muted, "target-arrow-color": muted, "target-arrow-shape": "triangle", "curve-style": "taxi", "taxi-direction": "downward", "taxi-turn": "50%", "arrow-scale": 0.7 } },
+        { selector: "edge[resolved = 0]", style: { "line-style": "dashed", "line-color": uncertain, "target-arrow-color": uncertain } },
+        { selector: "edge[type = 'imports']", style: { "line-color": moved, "target-arrow-color": moved } },
       ],
       layout: graph.root
         ? { name: "breadthfirst", roots: [graph.root], directed: true, spacingFactor: 1.1, padding: 10 }

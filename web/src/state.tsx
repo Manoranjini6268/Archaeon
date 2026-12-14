@@ -64,7 +64,11 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
 
   const navigate = useCallback((patch: Partial<Route>) => {
     setRoute((prev) => {
-      const next = { ...prev, ...patch };
+      // Revisions and symbols belong to one repository; drop them when switching
+      // to another unless the caller sets them explicitly.
+      const switching = patch.repo !== undefined && prev.repo !== null && patch.repo !== prev.repo;
+      const reset: Partial<Route> = switching ? { rev: null, symbol: null, base: null, head: null } : {};
+      const next = { ...prev, ...reset, ...patch };
       const hash = toHash(next);
       if (hash !== window.location.hash) window.history.pushState(null, "", hash);
       return next;
