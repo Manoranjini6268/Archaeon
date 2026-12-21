@@ -394,6 +394,11 @@ h3.rule { margin: 6px 0 0; padding-top: 10px; border-top: 1px solid var(--border
 .swap { align-self: center; margin: 0 -14px; z-index: 1; padding: 4px 8px; background: var(--panel); }
 .compare-tools { display: grid; gap: 6px; align-content: center; padding: 10px 14px; border-left: 1px solid var(--border); }
 .compare-summary { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 6px 14px; border-bottom: 1px solid var(--border); background: var(--panel-2); color: var(--muted); }
+.mode-toggle { gap: 12px; }
+.commit-list { list-style: none; margin: 0; padding: 0; }
+.commit-list li { padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.commit-list .link { text-align: left; padding: 0; }
+.commit-list .subject { color: var(--text); }
 .c-add { color: var(--add); } .c-del { color: var(--del); } .c-mod { color: var(--mod); } .c-moved { color: var(--moved); }
 .compare-body { display: grid; grid-template-columns: 300px minmax(0, 1fr); min-height: 0; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--border); flex-shrink: 0; }

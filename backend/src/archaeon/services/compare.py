@@ -7,6 +7,7 @@ import sqlite3
 from collections import defaultdict
 
 from archaeon.services.common import (
+    BadRequest,
     ancestors,
     blob_permalink,
     commit_dict,
@@ -65,6 +66,25 @@ def _lineage_links(
     return out
 
 
+def _newest_first(
+    conn: sqlite3.Connection, rid: int, shas: set[str], limit: int
+) -> list[sqlite3.Row]:
+    """Indexed commits among ``shas``, newest (highest generation) first, at most ``limit``."""
+    out: list[sqlite3.Row] = []
+    if not shas or limit <= 0:
+        return out
+    rows = conn.execute(
+        "SELECT * FROM commits WHERE repository_id = ? ORDER BY generation DESC, seq DESC",
+        (rid,),
+    )
+    for row in rows:
+        if row["sha"] in shas:
+            out.append(row)
+            if len(out) >= limit:
+                break
+    return out
+
+
 def compare(
     conn: sqlite3.Connection,
     rid: int,
@@ -72,27 +92,56 @@ def compare(
     head_rev: str,
     path: str | None = None,
     include_diffs: bool = True,
+    mode: str = "direct",
 ) -> dict:
+    """Compare two revisions.
+
+    ``mode="direct"`` diffs the two revisions as they are. ``mode="merge_base"`` diffs
+    ``head`` against its merge base with ``base`` (Git's three-dot ``base...head``), so
+    only the changes made on the head side are shown, as on a branch-compare page.
+    """
+    if mode not in ("direct", "merge_base"):
+        raise BadRequest(f"unknown compare mode {mode!r}")
     repo = get_repo(conn, rid)
-    base = resolve_revision(conn, rid, base_rev)
+    base_tip = resolve_revision(conn, rid, base_rev)
     head = resolve_revision(conn, rid, head_rev)
     git = git_for(repo)
 
     def in_scope(p: str) -> bool:
         return path is None or p == path or p.startswith(path.rstrip("/") + "/")
 
-    base_anc = ancestors(conn, rid, base)
+    base_anc = ancestors(conn, rid, base_tip)
     head_anc = ancestors(conn, rid, head)
-    if base == head:
+    if base_tip == head:
         relation = "same"
-    elif base in head_anc:
+    elif base_tip in head_anc:
         relation = "ancestor"
     elif head in base_anc:
         relation = "descendant"
     else:
         relation = "diverged"
-    # Commits reachable from the newer side only (head side unless head is older).
-    between = base_anc - head_anc if relation == "descendant" else head_anc - base_anc
+    ahead = head_anc - base_anc
+    behind = base_anc - head_anc
+
+    merge_base: str | None = None
+    if mode == "merge_base":
+        # The common ancestor with the highest generation is a best common ancestor:
+        # no other common ancestor can descend from it.
+        found = _newest_first(conn, rid, base_anc & head_anc, 1)
+        if not found:
+            raise BadRequest(
+                "these revisions have no indexed common ancestor; compare them directly"
+            )
+        merge_base = found[0]["sha"]
+        base = merge_base
+        between = ahead
+        diff_relation = "same" if base == head else "ancestor"
+    else:
+        base = base_tip
+        # Commits reachable from the newer side only (head side unless head is older).
+        between = behind if relation == "descendant" else ahead
+        diff_relation = relation
+    listed_commits = _newest_first(conn, rid, between, MAX_LISTED + 1)
 
     base_rows = [r for r in symbols_at(conn, rid, base) if in_scope(r["path"])]
     head_rows = [r for r in symbols_at(conn, rid, head) if in_scope(r["path"])]
@@ -160,7 +209,7 @@ def compare(
             removed.append(r)
     # Recorded lineage across the commits in between catches renames and moves combined
     # with edits that the structural passes above cannot pair.
-    if removed and unmatched_head and relation == "ancestor":
+    if removed and unmatched_head and diff_relation == "ancestor":
         links = _lineage_links(conn, rid, between, [r["version_id"] for r in removed])
         head_by_version = {h["version_id"]: h for h in unmatched_head.values()}
         still_removed = []
@@ -228,10 +277,19 @@ def compare(
     for _, _, status in pairs:
         counts[status] += 1
     return {
-        "base": commit_dict(repo, commit_row(conn, rid, base)),
+        "mode": mode,
+        "base": commit_dict(repo, commit_row(conn, rid, base_tip)),
         "head": commit_dict(repo, commit_row(conn, rid, head)),
+        # The revision the symbol and file changes are measured from: the merge base in
+        # merge_base mode, otherwise ``base`` itself.
+        "diff_base": commit_dict(repo, commit_row(conn, rid, base)),
+        "merge_base": merge_base,
         "relation": relation,
+        "ahead": len(ahead),
+        "behind": len(behind),
         "commits_between": len(between),
+        "commits": [commit_dict(repo, row) for row in listed_commits[:MAX_LISTED]],
+        "commits_truncated": len(listed_commits) > MAX_LISTED,
         "path": path,
         "summary": {
             "added": len(added),

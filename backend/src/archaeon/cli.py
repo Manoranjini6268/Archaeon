@@ -378,17 +378,30 @@ def compare(
     base: str,
     head: str,
     path: Annotated[str | None, typer.Option(help="Limit to a path prefix.")] = None,
+    merge_base: Annotated[
+        bool,
+        typer.Option(
+            "--merge-base/--direct",
+            help="Show only HEAD's own changes since it split from BASE (like base...head).",
+        ),
+    ] = False,
     repo: RepoOpt = ".",
     db: DbOpt = None,
     as_json: JsonOpt = False,
 ) -> None:
     """Compare symbols and dependency edges between two revisions."""
     conn = connect(db or default_db_path())
+    mode = "merge_base" if merge_base else "direct"
     try:
-        data = compare_svc.compare(conn, _repo_id(conn, repo), base, head, path)
+        data = compare_svc.compare(conn, _repo_id(conn, repo), base, head, path, mode=mode)
     except (NotFound, BadRequest) as exc:
         _fail(exc)
-    lines = [f"{k}: {v}" for k, v in data["summary"].items()]
+    lines = [f"ahead: {data['ahead']}", f"behind: {data['behind']}"]
+    if data["merge_base"]:
+        lines.append(f"merge base: {data['merge_base'][:12]}")
+    lines += [f"{k}: {v}" for k, v in data["summary"].items()]
+    for c in data["commits"]:
+        lines.append(f"  commit {c['sha'][:12]} {c['subject']}")
     for c in data["changed"]:
         lines.append(
             f"  {c['status']:<15} {c['base']['qualified_name']} -> {c['head']['qualified_name']}"

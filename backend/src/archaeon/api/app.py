@@ -88,6 +88,7 @@ class CompareRequest(BaseModel):
     base: str
     head: str
     path: str | None = None
+    mode: Literal["direct", "merge_base"] = "direct"
 
 
 class SearchRequest(BaseModel):
@@ -126,6 +127,7 @@ class ExportRequest(BaseModel):
     base: str | None = None
     head: str | None = None
     path: str | None = None
+    mode: Literal["direct", "merge_base"] = "direct"
     model: ModelOptions = ModelOptions()
 
 
@@ -505,7 +507,9 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
 
     @app.post("/api/compare")
     def compare(req: CompareRequest, c: Conn):
-        return compare_svc.compare(c, req.repository_id, req.base, req.head, req.path)
+        return compare_svc.compare(
+            c, req.repository_id, req.base, req.head, req.path, mode=req.mode
+        )
 
     @app.post("/api/search")
     def run_search(req: SearchRequest, c: Conn):

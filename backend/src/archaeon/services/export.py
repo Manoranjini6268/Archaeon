@@ -72,7 +72,13 @@ def build_dossier(conn: sqlite3.Connection, rid: int, request: dict) -> dict:
         }
     if kind == "compare":
         result = compare_svc.compare(
-            conn, rid, request["base"], request["head"], request.get("path"), include_diffs=True
+            conn,
+            rid,
+            request["base"],
+            request["head"],
+            request.get("path"),
+            include_diffs=True,
+            mode=request.get("mode") or "direct",
         )
         return _header(conn, rid, kind) | result
     raise BadRequest(f"unknown export kind {kind!r}")
@@ -165,10 +171,21 @@ def to_markdown(d: dict) -> str:
             f"- Base: {_link(b['sha'], b.get('permalink'))} — {b['subject']}",
             f"- Head: {_link(h['sha'], h.get('permalink'))} — {h['subject']}",
             f"- Relation: {d['relation']}, {d['commits_between']} commit(s) between",
-            "",
-            "## Summary",
-            "",
-        ] + [f"- {k}: {v}" for k, v in s.items()]
+        ]
+        if d.get("merge_base"):
+            mb = d["diff_base"]
+            lines.append(
+                f"- Changes since merge base {_link(mb['sha'], mb.get('permalink'))}"
+                f" ({d['ahead']} ahead, {d['behind']} behind)"
+            )
+        lines += ["", "## Summary", ""] + [f"- {k}: {v}" for k, v in s.items()]
+        if d.get("commits"):
+            lines += ["", "## Commits", ""] + [
+                f"- {_link(c['sha'][:12], c.get('permalink'))} {c['subject']} — {c['author_name']}"
+                for c in d["commits"]
+            ]
+            if d.get("commits_truncated"):
+                lines.append("- …")
         for title, items in (("Added", d["added"]), ("Removed", d["removed"])):
             if items:
                 lines += ["", f"## {title}", ""] + [

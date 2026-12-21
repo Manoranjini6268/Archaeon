@@ -223,11 +223,21 @@ export interface CommitDetail extends Commit {
   symbol_changes: { kind: string; score: number; confidence: string; ambiguous: number; from_name: string; to_name: string; from_version: number; to_version: number }[];
 }
 
+export type CompareMode = "merge_base" | "direct";
+
 export interface CompareResult {
+  mode: CompareMode;
   base: Commit;
   head: Commit;
+  /** The revision the changes are measured from: the merge base, or `base` in direct mode. */
+  diff_base: Commit;
+  merge_base: string | null;
   relation: string;
+  ahead: number;
+  behind: number;
   commits_between: number;
+  commits: Commit[];
+  commits_truncated: boolean;
   summary: Record<string, number>;
   added: Symbol[];
   removed: Symbol[];
@@ -354,8 +364,8 @@ export const api = {
     request<Lineage>("GET", `/api/symbols/${vid}/lineage?${qs({ repository_id: rid, include_identical: includeIdentical })}`),
   graph: (rid: number, p: { revision?: string; root?: string | null; depth?: number; max_nodes?: number }) =>
     request<Graph>("GET", `/api/graph?${qs({ repository_id: rid, ...p })}`),
-  compare: (rid: number, base: string, head: string, path?: string) =>
-    request<CompareResult>("POST", "/api/compare", { repository_id: rid, base, head, path: path || null }),
+  compare: (rid: number, base: string, head: string, path?: string, mode: CompareMode = "direct") =>
+    request<CompareResult>("POST", "/api/compare", { repository_id: rid, base, head, path: path || null, mode }),
   search: (rid: number, query: string, revision?: string, kinds?: string[]) =>
     request<{ revision: string; results: SearchResult[] }>("POST", "/api/search", { repository_id: rid, query, revision, kinds }),
   ask: (rid: number, question: string, revision: string | undefined, version_id: number | undefined, model: ModelOptions, use_pr_metadata: boolean) =>
