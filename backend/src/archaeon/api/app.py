@@ -26,6 +26,7 @@ from archaeon.jobs import JobManager
 from archaeon.parsing import SUPPORTED_LANGUAGES
 from archaeon.paths import DEFAULT_IGNORES
 from archaeon.remote import RemoteError, clones_root, is_managed, remove_clone
+from archaeon.services import branch_summary as branch_summary_svc
 from archaeon.services import compare as compare_svc
 from archaeon.services import evidence, export, graph, history, pulls, remotes, search
 from archaeon.services.common import BadRequest, NotFound, get_repo, git_for
@@ -88,6 +89,7 @@ class CompareRequest(BaseModel):
     base: str
     head: str
     path: str | None = None
+    mode: Literal["direct", "merge_base"] = "direct"
 
 
 class SearchRequest(BaseModel):
@@ -105,6 +107,13 @@ class ModelOptions(BaseModel):
     model: str | None = Field(None, max_length=100, pattern=r"^[A-Za-z0-9._:/-]+$")
     allow_remote: bool = False
     max_output_tokens: int = Field(4000, ge=256, le=16000)
+
+
+class BranchSummaryRequest(BaseModel):
+    repository_id: int
+    base: str
+    head: str
+    model: ModelOptions = ModelOptions()
 
 
 class QuestionRequest(BaseModel):
@@ -126,6 +135,7 @@ class ExportRequest(BaseModel):
     base: str | None = None
     head: str | None = None
     path: str | None = None
+    mode: Literal["direct", "merge_base"] = "direct"
     model: ModelOptions = ModelOptions()
 
 
@@ -467,6 +477,17 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
     def file(c: Conn, repository_id: int, path: str, revision: str | None = None):
         return history.file_at(c, repository_id, revision, path)
 
+    @app.get("/api/file-diff")
+    def file_diff(
+        c: Conn,
+        repository_id: int,
+        head: str,
+        base: str | None = None,
+        old_path: str | None = None,
+        new_path: str | None = None,
+    ):
+        return history.file_diff(c, repository_id, base, head, old_path, new_path)
+
     @app.get("/api/symbols")
     def symbols(
         c: Conn,
@@ -505,7 +526,15 @@ def create_app(db_path: str | os.PathLike[str] | None = None) -> FastAPI:
 
     @app.post("/api/compare")
     def compare(req: CompareRequest, c: Conn):
-        return compare_svc.compare(c, req.repository_id, req.base, req.head, req.path)
+        return compare_svc.compare(
+            c, req.repository_id, req.base, req.head, req.path, mode=req.mode
+        )
+
+    @app.post("/api/branch-summary")
+    def branch_summary(req: BranchSummaryRequest, c: Conn):
+        return branch_summary_svc.summarize_branch(
+            c, req.repository_id, req.base, req.head, model=req.model.model_dump()
+        )
 
     @app.post("/api/search")
     def run_search(req: SearchRequest, c: Conn):

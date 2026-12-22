@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, short } from "../api";
 import { useApp } from "../state";
 import { DagLanes } from "../components/DagLanes";
+import { FileDiff } from "../components/FileDiff";
 import { Badge, Empty, ErrorBox, Loading, Sha, useListKeys, when } from "../components/common";
 
 const PAGE = 200;
@@ -112,6 +113,8 @@ function FileTree({ root, max, filter, onFilter }: { root: TreeNode; max: number
 function CommitPanel({ repo, sha }: { repo: number; sha: string }) {
   const app = useApp();
   const q = useQuery({ queryKey: ["commit", repo, sha], queryFn: () => api.commit(repo, sha) });
+  const [openFile, setOpenFile] = useState<number | null>(null);
+  useEffect(() => setOpenFile(null), [sha]);
   if (q.isLoading) return <Loading />;
   if (q.error) return <ErrorBox error={q.error} />;
   const c = q.data!;
@@ -147,9 +150,15 @@ function CommitPanel({ repo, sha }: { repo: number; sha: string }) {
       <h3 className="rule">Files ({c.changes.length})</h3>
       <ul className="list small flat">
         {c.changes.map((f, i) => (
-          <li key={i}>
-            <Badge kind={f.status === "A" ? "added" : f.status === "D" ? "removed" : f.status.startsWith("R") ? "moved" : "modified"}>{f.status}</Badge>{" "}
-            <span className="mono">{f.old_path && f.old_path !== f.new_path ? `${f.old_path} → ${f.new_path}` : f.new_path ?? f.old_path}</span>
+          <li key={i} className="file-change">
+            <button className="link file-toggle" aria-expanded={openFile === i} onClick={() => setOpenFile(openFile === i ? null : i)} title={openFile === i ? "Hide the diff" : "Show every changed line"}>
+              <Badge kind={f.status === "A" ? "added" : f.status === "D" ? "removed" : f.status.startsWith("R") ? "moved" : "modified"}>{f.status}</Badge>{" "}
+              <span className="mono">{f.old_path && f.old_path !== f.new_path ? `${f.old_path} → ${f.new_path}` : f.new_path ?? f.old_path}</span>
+              {c.parents.length > 1 && f.parent_sha && <span className="muted"> vs {short(f.parent_sha)}</span>}
+            </button>
+            {openFile === i && (
+              <FileDiff repo={repo} base={f.parent_sha} head={c.sha} oldPath={f.old_path} newPath={f.new_path} baseTag="Parent" headTag="Commit" />
+            )}
           </li>
         ))}
       </ul>

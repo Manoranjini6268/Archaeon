@@ -1,13 +1,17 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import { useApp, VIEWS } from "./state";
 import { Dashboard } from "./views/Dashboard";
-import { Atlas } from "./views/Atlas";
-import { SymbolExplorer } from "./views/SymbolExplorer";
-import { Compare } from "./views/Compare";
-import { EvidenceDesk } from "./views/EvidenceDesk";
-import { Settings } from "./views/Settings";
+import { Loading } from "./components/common";
+
+// Views other than the dashboard load on first visit, so the code editor and graph
+// libraries they use stay out of the first page load.
+const Atlas = lazy(() => import("./views/Atlas").then((m) => ({ default: m.Atlas })));
+const SymbolExplorer = lazy(() => import("./views/SymbolExplorer").then((m) => ({ default: m.SymbolExplorer })));
+const Compare = lazy(() => import("./views/Compare").then((m) => ({ default: m.Compare })));
+const EvidenceDesk = lazy(() => import("./views/EvidenceDesk").then((m) => ({ default: m.EvidenceDesk })));
+const Settings = lazy(() => import("./views/Settings").then((m) => ({ default: m.Settings })));
 import { RevisionPicker } from "./components/RevisionPicker";
 import { StrataRuler } from "./components/StrataRuler";
 
@@ -158,7 +162,7 @@ export function App() {
       <div className="work">
         {app.view !== "settings" && <StrataRuler />}
         {/* Atlas, Symbol explorer and Compare are pane workspaces that fill the area edge to edge. */}
-        <main className={`main${["atlas", "symbols", "compare"].includes(app.view) && app.repo !== null ? " workspace" : ""}`}>{views[app.view]}</main>
+        <main className={`main${["atlas", "symbols", "compare"].includes(app.view) && app.repo !== null ? " workspace" : ""}`}><Suspense fallback={<Loading what="Loading view" />}>{views[app.view]}</Suspense></main>
       </div>
       <footer className="status">
         {overview.data ? (

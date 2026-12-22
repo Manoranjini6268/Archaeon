@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, short } from "../api";
 import { useApp } from "../state";
 import { Badge, Empty, ErrorBox, Loading, when } from "../components/common";
-import { JobProgress } from "./Settings";
+import { JobProgress } from "../components/JobProgress";
 import { ImportForm } from "../components/ImportForm";
 
 function Metric({ value, label }: { value: React.ReactNode; label: string }) {

@@ -11,6 +11,9 @@ export const VIEWS: { id: View; label: string; key: string }[] = [
   { id: "settings", label: "Index settings", key: "6" },
 ];
 
+/** Set by Compare's "Summarize B" so the Evidence desk runs the branch summary on arrival. */
+export const SUMMARIZE_FLAG = "archaeon.summarize";
+
 interface Route {
   view: View;
   repo: number | null;
@@ -18,6 +21,8 @@ interface Route {
   symbol: number | null;
   base: string | null;
   head: string | null;
+  /** Compare mode; null means the default, changes on B since the merge base. */
+  mode: "direct" | null;
 }
 
 interface AppState extends Route {
@@ -39,6 +44,7 @@ function parseHash(): Route {
     symbol: num("symbol"),
     base: p.get("base"),
     head: p.get("head"),
+    mode: p.get("mode") === "direct" ? "direct" : null,
   };
 }
 
@@ -49,6 +55,7 @@ function toHash(r: Route): string {
   if (r.symbol !== null) p.set("symbol", String(r.symbol));
   if (r.base) p.set("base", r.base);
   if (r.head) p.set("head", r.head);
+  if (r.mode) p.set("mode", r.mode);
   const q = p.toString();
   return `#/${r.view}${q ? `?${q}` : ""}`;
 }

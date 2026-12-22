@@ -72,10 +72,40 @@ def build_dossier(conn: sqlite3.Connection, rid: int, request: dict) -> dict:
         }
     if kind == "compare":
         result = compare_svc.compare(
-            conn, rid, request["base"], request["head"], request.get("path"), include_diffs=True
+            conn,
+            rid,
+            request["base"],
+            request["head"],
+            request.get("path"),
+            include_diffs=True,
+            mode=request.get("mode") or "direct",
         )
         return _header(conn, rid, kind) | result
     raise BadRequest(f"unknown export kind {kind!r}")
+
+
+def _review_lines(review: dict | None) -> list[str]:
+    """A reviewer's checklist: risky changes first, each as an unticked item."""
+    if not review:
+        return []
+    items: list[str] = []
+    for s in review["removed_public"]:
+        items.append(f"Public {s['kind']} removed: `{s['qualified_name']}` ({s['path']})")
+    for m in review["moved_public"]:
+        items.append(f"Public symbol {m['status'].replace('_', ' ')}: `{m['from']}` → `{m['to']}`")
+    for c in review["signature_changes"]:
+        items.append(
+            f"Signature changed: `{c['qualified_name']}` — `{c['before']}` → `{c['after']}`"
+        )
+    for e in review["new_imports"]:
+        where = "external package" if e["external"] else "module"
+        items.append(f"New import of {where} `{e['target']}` from `{e['source']}`")
+    for h in review["hot_files"]:
+        items.append(f"Hotspot: `{h['path']}` changed in {h['commits']} of the compared commits")
+    lines = ["", "## Review checklist", ""]
+    if not items:
+        return [*lines, "- No removed or moved public API, new imports or hotspots found."]
+    return lines + [f"- [ ] {i}" for i in items]
 
 
 def _strip_source(symbol: dict | None) -> dict | None:
@@ -165,10 +195,22 @@ def to_markdown(d: dict) -> str:
             f"- Base: {_link(b['sha'], b.get('permalink'))} — {b['subject']}",
             f"- Head: {_link(h['sha'], h.get('permalink'))} — {h['subject']}",
             f"- Relation: {d['relation']}, {d['commits_between']} commit(s) between",
-            "",
-            "## Summary",
-            "",
-        ] + [f"- {k}: {v}" for k, v in s.items()]
+        ]
+        if d.get("merge_base"):
+            mb = d["diff_base"]
+            lines.append(
+                f"- Changes since merge base {_link(mb['sha'], mb.get('permalink'))}"
+                f" ({d['ahead']} ahead, {d['behind']} behind)"
+            )
+        lines += ["", "## Summary", ""] + [f"- {k}: {v}" for k, v in s.items()]
+        lines += _review_lines(d.get("review"))
+        if d.get("commits"):
+            lines += ["", "## Commits", ""] + [
+                f"- {_link(c['sha'][:12], c.get('permalink'))} {c['subject']} — {c['author_name']}"
+                for c in d["commits"]
+            ]
+            if d.get("commits_truncated"):
+                lines.append("- …")
         for title, items in (("Added", d["added"]), ("Removed", d["removed"])):
             if items:
                 lines += ["", f"## {title}", ""] + [

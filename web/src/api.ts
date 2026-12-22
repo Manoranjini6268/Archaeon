@@ -223,11 +223,21 @@ export interface CommitDetail extends Commit {
   symbol_changes: { kind: string; score: number; confidence: string; ambiguous: number; from_name: string; to_name: string; from_version: number; to_version: number }[];
 }
 
+export type CompareMode = "merge_base" | "direct";
+
 export interface CompareResult {
+  mode: CompareMode;
   base: Commit;
   head: Commit;
+  /** The revision the changes are measured from: the merge base, or `base` in direct mode. */
+  diff_base: Commit;
+  merge_base: string | null;
   relation: string;
+  ahead: number;
+  behind: number;
   commits_between: number;
+  commits: Commit[];
+  commits_truncated: boolean;
   summary: Record<string, number>;
   added: Symbol[];
   removed: Symbol[];
@@ -235,6 +245,33 @@ export interface CompareResult {
   edges_added: { source: string; target: string; type: string; unresolved: boolean }[];
   edges_removed: { source: string; target: string; type: string; unresolved: boolean }[];
   file_changes: { status: string; old_path: string | null; new_path: string | null; base_link: string | null; head_link: string | null }[];
+  review: ReviewChecklist;
+}
+
+export interface ReviewChecklist {
+  removed_public: { qualified_name: string; path: string; kind: string }[];
+  moved_public: { status: string; from: string; to: string }[];
+  signature_changes: { qualified_name: string; before: string; after: string }[];
+  new_imports: { source: string; target: string; external: boolean }[];
+  hot_files: { path: string; commits: number }[];
+  hot_file_threshold: number;
+}
+
+export interface FileSide {
+  revision: string;
+  path: string;
+  language: string | null;
+  binary: boolean;
+  content: string | null;
+  truncated: boolean;
+  permalink: string | null;
+}
+
+export interface FileDiff {
+  base: string | null;
+  head: string;
+  a: FileSide | null;
+  b: FileSide | null;
 }
 
 export interface SearchResult {
@@ -281,6 +318,12 @@ export interface Answer {
   uncertainty: string[];
   synthesizer: { type: string; model?: string; fallback_reason?: string; validation?: string[] };
   evidence: EvidenceItem[];
+}
+
+export interface BranchSummary extends Answer {
+  kind: "branch_summary";
+  compare: { base: Commit; head: Commit; merge_base: string | null; ahead: number; behind: number; files_changed: number; review: ReviewChecklist };
+  pr_description: string;
 }
 
 export interface ModelOptions {
@@ -354,12 +397,16 @@ export const api = {
     request<Lineage>("GET", `/api/symbols/${vid}/lineage?${qs({ repository_id: rid, include_identical: includeIdentical })}`),
   graph: (rid: number, p: { revision?: string; root?: string | null; depth?: number; max_nodes?: number }) =>
     request<Graph>("GET", `/api/graph?${qs({ repository_id: rid, ...p })}`),
-  compare: (rid: number, base: string, head: string, path?: string) =>
-    request<CompareResult>("POST", "/api/compare", { repository_id: rid, base, head, path: path || null }),
+  compare: (rid: number, base: string, head: string, path?: string, mode: CompareMode = "direct") =>
+    request<CompareResult>("POST", "/api/compare", { repository_id: rid, base, head, path: path || null, mode }),
   search: (rid: number, query: string, revision?: string, kinds?: string[]) =>
     request<{ revision: string; results: SearchResult[] }>("POST", "/api/search", { repository_id: rid, query, revision, kinds }),
   ask: (rid: number, question: string, revision: string | undefined, version_id: number | undefined, model: ModelOptions, use_pr_metadata: boolean) =>
     request<Answer>("POST", "/api/questions", { repository_id: rid, question, revision, version_id, model, use_pr_metadata }),
+  fileDiff: (rid: number, base: string | null, head: string, oldPath: string | null, newPath: string | null) =>
+    request<FileDiff>("GET", `/api/file-diff?${qs({ repository_id: rid, base: base ?? undefined, head, old_path: oldPath ?? undefined, new_path: newPath ?? undefined })}`),
+  branchSummary: (rid: number, base: string, head: string, model: ModelOptions) =>
+    request<BranchSummary>("POST", "/api/branch-summary", { repository_id: rid, base, head, model }),
   exportDossier: (body: Record<string, unknown>) => request<string>("POST", "/api/export", body),
 };
 
