@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, type Answer, type ModelOptions, type SearchResult } from "../api";
-import { useApp } from "../state";
+import { api, type Answer, type BranchSummary, type ModelOptions, type SearchResult } from "../api";
+import { RevisionPicker } from "../components/RevisionPicker";
+import { SUMMARIZE_FLAG, useApp } from "../state";
 import { Badge, download, Empty, ErrorBox, Sha, when } from "../components/common";
 
 const STATUS_TEXT: Record<Answer["status"], string> = {
@@ -10,7 +11,7 @@ const STATUS_TEXT: Record<Answer["status"], string> = {
   no_evidence: "No evidence",
 };
 
-const CLAIM_TEXT: Record<string, string> = { documented: "documented", inferred: "inferred" };
+const CLAIM_TEXT: Record<string, string> = { documented: "documented", observed: "observed", inferred: "inferred" };
 
 /**
  * The answer as an annotated research document: claims in the body with numbered
@@ -92,6 +93,77 @@ function AnswerView({ a }: { a: Answer }) {
         {a.evidence.length === 0 && <div className="muted small">No evidence was retrieved.</div>}
       </aside>
     </div>
+  );
+}
+
+/** What a branch changes compared with another, with citations and a ready PR description. */
+function BranchSummaryPanel({ repo, model }: { repo: number; model: ModelOptions }) {
+  const app = useApp();
+  const overview = useQuery({ queryKey: ["overview", repo], queryFn: () => api.overview(repo) });
+  const defaultBase = overview.data?.repository.head_ref ?? overview.data?.head ?? null;
+  const base = app.base ?? defaultBase;
+  const summary = useMutation({ mutationFn: () => api.branchSummary(repo, base!, app.head!, model) });
+  const [copied, setCopied] = useState(false);
+  const copy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      download("pull-request.md", text, "text/markdown");
+    }
+  };
+  const s: BranchSummary | undefined = summary.data;
+  const section = useRef<HTMLElement>(null);
+  // Arriving from Compare's "Summarize B": bring this section into view and run it once.
+  const ready = !!base && !!app.head;
+  useEffect(() => {
+    let requested = false;
+    try {
+      requested = sessionStorage.getItem(SUMMARIZE_FLAG) === "1";
+      if (requested && ready) sessionStorage.removeItem(SUMMARIZE_FLAG);
+    } catch {
+      /* storage unavailable: nothing was requested */
+    }
+    if (!requested || !ready) return;
+    section.current?.scrollIntoView({ block: "start" });
+    summary.mutate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
+  return (
+    <section ref={section} className="branch-summary grid" aria-label="Summarize a branch">
+      <div className="row">
+        <h2 style={{ margin: 0 }}>Summarize a branch</h2>
+        <span className="muted small">What B changes since it split from A, from its own commits and code.</span>
+      </div>
+      <form className="row small" onSubmit={(e) => { e.preventDefault(); if (base && app.head) summary.mutate(); }}>
+        <span className="revtag" aria-hidden="true">B</span>
+        <RevisionPicker repo={repo} value={app.head} onChange={(head) => app.navigate({ head })} label="Branch to summarize (B)" />
+        <span className="muted">compared with</span>
+        <span className="revtag" aria-hidden="true">A</span>
+        <RevisionPicker repo={repo} value={base} onChange={(b) => app.navigate({ base: b })} label="Target branch (A)" />
+        <button className="primary" disabled={!base || !app.head || summary.isPending}>{summary.isPending ? "Summarizing…" : "Summarize"}</button>
+      </form>
+      <ErrorBox error={summary.error} />
+      {s && (
+        <>
+          <div className="muted small mono">
+            {s.compare.ahead} ahead · {s.compare.behind} behind · {s.compare.files_changed} files
+            {s.compare.merge_base && <> · since merge base <Sha sha={s.compare.merge_base} /></>}
+          </div>
+          <AnswerView a={s} />
+          <div className="pr-description">
+            <div className="row">
+              <h3 style={{ margin: 0 }}>Pull-request description</h3>
+              <span style={{ flex: 1 }} />
+              <button onClick={() => copy(s.pr_description)}>{copied ? "Copied" : "Copy Markdown"}</button>
+              <button onClick={() => download("pull-request.md", s.pr_description, "text/markdown")}>Download</button>
+            </div>
+            <pre className="small">{s.pr_description}</pre>
+          </div>
+        </>
+      )}
+    </section>
   );
 }
 
@@ -208,6 +280,7 @@ export function EvidenceDesk() {
           </div>
         </>
       )}
+      <BranchSummaryPanel repo={repo} model={model} />
       <form className="search-history grid" onSubmit={(e) => { e.preventDefault(); if (searchText.trim()) search.mutate(searchText.trim()); }}>
         <div className="row">
           <h2 style={{ margin: 0 }}>Search the history</h2>

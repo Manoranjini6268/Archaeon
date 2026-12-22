@@ -299,6 +299,40 @@ def file_at(conn: sqlite3.Connection, rid: int, rev: str | None, path: str) -> d
     }
 
 
+def _file_side(conn: sqlite3.Connection, rid: int, sha: str, path: str | None) -> dict | None:
+    """A file's content at an indexed commit, or None when the path does not exist there."""
+    if not path:
+        return None
+    try:
+        data = file_at(conn, rid, sha, path)
+    except NotFound:
+        return None
+    data.pop("symbols", None)
+    return data
+
+
+def file_diff(
+    conn: sqlite3.Connection,
+    rid: int,
+    base: str | None,
+    head: str,
+    old_path: str | None,
+    new_path: str | None,
+) -> dict:
+    """One file at two revisions, for a full-file side-by-side diff. Either side may be
+    missing (an added or deleted file); a rename passes both paths. Without ``base`` (a
+    root commit has no parent) the left side is empty."""
+    if not old_path and not new_path:
+        raise BadRequest("old_path or new_path is required")
+    base_sha = resolve_revision(conn, rid, base) if base else None
+    head_sha = resolve_revision(conn, rid, head)
+    a = _file_side(conn, rid, base_sha, old_path or new_path) if base_sha else None
+    b = _file_side(conn, rid, head_sha, new_path or old_path)
+    if a is None and b is None:
+        raise NotFound("the file exists at neither revision")
+    return {"base": base_sha, "head": head_sha, "a": a, "b": b}
+
+
 def list_symbols(
     conn: sqlite3.Connection,
     rid: int,

@@ -572,3 +572,15 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .cm-merge-a .cm-changeGutter { background: var(--del); }
 .cm-merge-b .cm-changeGutter { background: var(--add); }
 .cm-mergeViewEditor + .cm-mergeViewEditor, .cm-mergeViewEditors > .cm-mergeViewEditor:last-child { border-left: 1px solid var(--border); }
+
+/* Branch review */
+.file-diff { display: grid; gap: 4px; }
+.file-change { display: grid; gap: 6px; }
+.file-toggle { text-align: left; padding: 0; color: inherit; }
+.changes li.clickable { cursor: pointer; }
+.index-branches { display: grid; gap: 10px; max-width: 640px; }
+.index-branches p { margin: 0; }
+.branch-summary { padding-top: 16px; border-top: 1px solid var(--border); }
+.branch-summary .revtag { font-size: 14px; }
+.pr-description { display: grid; gap: 8px; }
+.pr-description pre { margin: 0; padding: 10px 12px; background: var(--panel-2); border: 1px solid var(--border); white-space: pre-wrap; max-height: 360px; overflow: auto; }
