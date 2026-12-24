@@ -580,6 +580,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .changes li.clickable { cursor: pointer; }
 .index-branches { display: grid; gap: 10px; max-width: 640px; }
 .index-branches p { margin: 0; }
+.compare-ws.has-stale { grid-template-rows: auto auto auto minmax(0, 1fr); }
+.compare-stale .index-branches { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; max-width: none; margin: 0; }
+.compare-stale .job-live { flex: 1 1 320px; }
 .branch-summary { padding-top: 16px; border-top: 1px solid var(--border); }
 .branch-summary .revtag { font-size: 14px; }
 .pr-description { display: grid; gap: 8px; }

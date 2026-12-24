@@ -23,7 +23,9 @@ export function RevisionPicker({
   const commits = useQuery({ queryKey: ["commits", repo, "picker"], queryFn: () => api.commits(repo, { limit: 60 }) });
   const branches = useQuery({ queryKey: ["branches", repo], queryFn: () => api.branches(repo), enabled: includeUnindexed });
   const refs = overview.data?.refs.filter((r) => r.indexed) ?? [];
-  const unindexed = includeUnindexed ? (branches.data?.branches ?? []).filter((b) => !b.indexed) : [];
+  // A branch that only moved on since its last index run is already listed under Refs.
+  const indexedNames = new Set(refs.map((r) => r.name));
+  const unindexed = includeUnindexed ? (branches.data?.branches ?? []).filter((b) => !b.indexed && !indexedNames.has(b.ref)) : [];
   const known = new Set<string>([...refs.map((r) => r.sha), ...unindexed.map((b) => b.ref), ...(commits.data?.commits.map((c) => c.sha) ?? [])]);
   return (
     <select aria-label={label} value={value ?? ""} onChange={(e) => onChange(e.target.value || null)} style={{ maxWidth: 320 }}>

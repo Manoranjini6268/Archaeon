@@ -51,8 +51,11 @@ function reviewItems(r: ReviewChecklist): { key: string; text: string; hint?: st
   ];
 }
 
-/** Offers to add branches that are not indexed yet to the index settings and index them. */
-function IndexBranches({ repo, refs }: { repo: number; refs: string[] }) {
+/**
+ * Offers to add branches that are not indexed yet to the index settings and index them, or,
+ * with `stale`, to index the commits a branch gained since its last index run.
+ */
+function IndexBranches({ repo, refs, stale = false }: { repo: number; refs: string[]; stale?: boolean }) {
   const overview = useQuery({ queryKey: ["overview", repo], queryFn: () => api.overview(repo) });
   const run = useMutation({
     mutationFn: async () => {
@@ -67,15 +70,21 @@ function IndexBranches({ repo, refs }: { repo: number; refs: string[] }) {
   });
   const names = refs.map(refName).join(" and ");
   return (
-    <div className="ws-note">
+    <div className={stale ? "compare-stale" : "ws-note"}>
       <div className="notice index-branches">
-        <p>
-          <strong>{names}</strong> {refs.length > 1 ? "are" : "is"} not indexed yet, so {refs.length > 1 ? "they" : "it"} can't be compared.
-          Indexing adds {refs.length > 1 ? "them" : "it"} to this repository's index settings, so later index runs keep {refs.length > 1 ? "them" : "it"} up to date.
-        </p>
+        {stale ? (
+          <p>
+            <strong>{names}</strong> {refs.length > 1 ? "have" : "has"} moved on since the last index run. This comparison uses the last indexed commit.
+          </p>
+        ) : (
+          <p>
+            <strong>{names}</strong> {refs.length > 1 ? "are" : "is"} not indexed yet, so {refs.length > 1 ? "they" : "it"} can't be compared.
+            Indexing adds {refs.length > 1 ? "them" : "it"} to this repository's index settings, so later index runs keep {refs.length > 1 ? "them" : "it"} up to date.
+          </p>
+        )}
         {!run.data && (
           <button className="primary" onClick={() => run.mutate()} disabled={run.isPending || !overview.data}>
-            {run.isPending ? "Starting…" : `Index ${names}`}
+            {run.isPending ? "Starting…" : `${stale ? "Update" : "Index"} ${names}`}
           </button>
         )}
         <ErrorBox error={run.error} />
@@ -136,7 +145,12 @@ export function Compare() {
   const overview = useQuery({ queryKey: ["overview", repo], queryFn: () => api.overview(repo!), enabled: repo !== null });
   const branches = useQuery({ queryKey: ["branches", repo], queryFn: () => api.branches(repo!), enabled: repo !== null });
   const unindexed = new Set((branches.data?.branches ?? []).filter((b) => !b.indexed).map((b) => b.ref));
-  const missing = [app.base, app.head].filter((v): v is string => !!v && unindexed.has(v));
+  const indexedRefs = new Set((overview.data?.refs ?? []).filter((r) => r.indexed).map((r) => r.name));
+  // A branch whose tip is not indexed is either new to the index (nothing to compare yet) or
+  // has moved on since its last index run, and then still compares at its indexed commit.
+  const notCurrent = [app.base, app.head].filter((v): v is string => !!v && !!overview.data && unindexed.has(v));
+  const missing = notCurrent.filter((v) => !indexedRefs.has(v));
+  const stale = notCurrent.filter((v) => indexedRefs.has(v));
   const ready = repo !== null && !!app.base && !!app.head && missing.length === 0;
   const cmp = useQuery({
     queryKey: ["compare", repo, app.base, app.head, applied, mode],
@@ -186,7 +200,7 @@ export function Compare() {
     : [];
 
   return (
-    <div className="ws compare-ws">
+    <div className={`ws compare-ws${stale.length > 0 ? " has-stale" : ""}`}>
       <header className="compare-head">
         <RevHead
           tag="A"
@@ -247,6 +261,7 @@ export function Compare() {
         <div className="ws-note"><ErrorBox error={cmp.error} /></div>
       ) : r && (
         <>
+          {stale.length > 0 && <IndexBranches repo={repo} refs={stale} stale />}
           <div className="compare-summary mono small">
             <span>{r.relation.replace(/_/g, " ")}</span>
             <span title="Commits on B that are not on A">{r.ahead} ahead</span>
